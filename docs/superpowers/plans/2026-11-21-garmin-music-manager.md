@@ -12,6 +12,8 @@
 
 **Delivery split:** This plan delivers Core + CLI. The WinForms UI is a separate follow-on plan, written only after the CLI passes the manual device protocol. Do not start UI work inside this plan.
 
+**Review corrections (2026-11-21):** A P0 review found unsafe fallthroughs and unverified execution paths. The strict rules in the spec section 3A.1–3A.7 are authoritative. The snippets below incorporate these fixes: strict `--mode` parsing, write approval, strict write paths and stale-object rejection, unresolved-reference blocking, all-mode read-back and per-item results, collision-free raw backups, verified-only duplicate deletion, and read-only retry semantics.
+
 ## Global Constraints
 
 - Windows 10 x64; **build and run x86** (`-platform:x86`). The Microsoft WPD interop assemblies shipped with Garmin Express are 32-bit; loading them in an x64 process throws `BadImageFormatException` (verified).
@@ -153,17 +155,19 @@ if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.ex
 call "%ROOT%tools\bootstrap.cmd" || exit /b 1
 if not exist "%ROOT%bin" mkdir "%ROOT%bin"
 set "REFS=-r:%ROOT%lib\Interop.PortableDeviceApiLib.dll -r:%ROOT%lib\Interop.PortableDeviceTypesLib.dll -r:System.Windows.Forms.dll -r:System.Drawing.dll -r:System.Web.Extensions.dll -r:System.Xml.dll -r:System.Xml.Linq.dll"
-set "SRC=%ROOT%src\Core\*.cs %ROOT%src\Core\Wpd\*.cs %ROOT%src\Core\Garmin\*.cs %ROOT%src\Core\Scan\*.cs %ROOT%src\Core\Safety\*.cs %ROOT%src\Core\Services\*.cs %ROOT%src\Cli\*.cs %ROOT%src\App\*.cs %ROOT%src\Program.cs"
-set "TESTSRC=%ROOT%src\Core\*.cs %ROOT%src\Core\Wpd\*.cs %ROOT%src\Core\Garmin\*.cs %ROOT%src\Core\Scan\*.cs %ROOT%src\Core\Safety\*.cs %ROOT%src\Core\Services\*.cs %ROOT%tests\*.cs"
-"%CSC%" -nologo -platform:x86 -target:exe -out:"%ROOT%bin\GarminMusicManager.exe" %REFS% %SRC%
+(for /r "%ROOT%src" %%f in (*.cs) do @echo "%%f") > "%ROOT%bin\sources.rsp"
+"%CSC%" -nologo -platform:x86 -target:exe -out:"%ROOT%bin\GarminMusicManager.exe" %REFS% @"%ROOT%bin\sources.rsp"
 if errorlevel 1 exit /b 1
-if /i "%1"=="test" (
-  "%CSC%" -nologo -platform:x86 -target:exe -out:"%ROOT%bin\tests.exe" %REFS% %TESTSRC%
-  if errorlevel 1 exit /b 1
-  "%ROOT%bin\tests.exe"
-  exit /b %errorlevel%
-)
+if /i "%1"=="test" goto test
 echo Built %ROOT%bin\GarminMusicManager.exe
+exit /b 0
+:test
+(for /r "%ROOT%src\Core" %%f in (*.cs) do @echo "%%f") > "%ROOT%bin\testsources.rsp"
+(for /r "%ROOT%tests" %%f in (*.cs) do @echo "%%f") >> "%ROOT%bin\testsources.rsp"
+"%CSC%" -nologo -platform:x86 -target:exe -out:"%ROOT%bin\tests.exe" %REFS% @"%ROOT%bin\testsources.rsp"
+if errorlevel 1 exit /b 1
+"%ROOT%bin\tests.exe"
+exit /b %errorlevel%
 ```
 
 - [ ] **Step 4: Write `src/Core/Model.cs`**
@@ -212,18 +216,21 @@ namespace GarminMusicManager.Core
     public sealed class PlaylistEntry
     {
         public string RawLine { get; set; }
+        public string RawPath { get; set; }
         public string Path { get; set; }
         public TrackInfo Track { get; set; }
         public bool IsDangling { get; set; }
-        public PlaylistEntry() { RawLine = ""; Path = ""; }
+        public bool IsAmbiguous { get; set; }
+        public PlaylistEntry() { RawLine = ""; RawPath = ""; Path = ""; }
     }
 
     public sealed class PlaylistInfo
     {
         public WpdEntry File { get; set; }
         public string Name { get; set; }
+        public string OriginalText { get; set; }
         public List<PlaylistEntry> Entries { get; set; }
-        public PlaylistInfo() { Name = ""; Entries = new List<PlaylistEntry>(); }
+        public PlaylistInfo() { Name = ""; OriginalText = ""; Entries = new List<PlaylistEntry>(); }
     }
 
     public sealed class DuplicateGroup
@@ -231,7 +238,8 @@ namespace GarminMusicManager.Core
         public List<TrackInfo> Tracks { get; set; }
         public TrackInfo Keeper { get; set; }
         public List<TrackInfo> Candidates { get; set; }
-        public DuplicateGroup() { Tracks = new List<TrackInfo>(); Candidates = new List<TrackInfo>(); }
+        public bool Verified { get; set; }
+        public DuplicateGroup() { Tracks = new List<TrackInfo>(); Candidates = new List<TrackInfo>(); Verified = false; }
     }
 
     public sealed class ScanReport
@@ -247,6 +255,11 @@ namespace GarminMusicManager.Core
         public int OrphanTrackCount { get; set; }
         public int DuplicateGroupCount { get; set; }
         public int DuplicateExtraCount { get; set; }
+        public int SuspectedDuplicateGroupCount { get; set; }
+        public int VerifiedDuplicateGroupCount { get; set; }
+        public int AmbiguousReferenceCount { get; set; }
+        public int UnresolvedReferenceCount { get; set; }
+        public bool ReferenceResolutionComplete { get; set; }
         public long TotalTrackBytes { get; set; }
         public List<PlaylistInfo> Playlists { get; set; }
         public List<DuplicateGroup> Duplicates { get; set; }
@@ -282,14 +295,6 @@ namespace GarminMusicManager.Core.Wpd
         string WriteTextFile(string parentObjectId, string name, string text);
         void DeleteObject(string objectId);
         ulong GetFreeSpace();
-    }
-
-    public static class WpdSessionFactory
-    {
-        public static IList<WpdDeviceInfo> FindDevices()
-        {
-            return WpdRawInterop.FindDevices();
-        }
     }
 }
 ```
@@ -463,6 +468,16 @@ namespace GarminMusicManager.Tests
         }
 
         [Test]
+        public static void WriteGuardRejectsAbsoluteAndParentSegments()
+        {
+            PathGuard guard = new PathGuard(new string[] { "Music" }, true);
+            Check.True(!guard.IsAllowed("\\Garmin\\x"), "absolute");
+            Check.True(!guard.IsAllowed("C:\\Garmin\\x"), "drive");
+            Check.True(!guard.IsAllowed("Music\\..\\Garmin\\x"), "parent");
+            Check.True(guard.IsAllowed("Music\\a.mp3"), "inside");
+        }
+
+        [Test]
         public static void GuardAllowsOnlyRoots()
         {
             PathGuard guard = new PathGuard(new string[] { "Music" });
@@ -564,14 +579,30 @@ namespace GarminMusicManager.Core
             if (string.Equals(p, r, StringComparison.OrdinalIgnoreCase)) return true;
             return p.StartsWith(r + "\\", StringComparison.OrdinalIgnoreCase);
         }
+
+        public static string NormalizeForWrite(string raw)
+        {
+            if (raw == null) throw new ArgumentException("Path is null");
+            string s = raw.Trim();
+            if (s.Length == 0) throw new ArgumentException("Path is empty");
+            if (s.StartsWith("\\", StringComparison.Ordinal) || s.StartsWith("/", StringComparison.Ordinal))
+                throw new ArgumentException("Absolute path refused: " + raw);
+            if (s.IndexOf(':') >= 0) throw new ArgumentException("Drive/URI path refused: " + raw);
+            if (s.IndexOf("..", StringComparison.Ordinal) >= 0) throw new ArgumentException("Parent segment refused: " + raw);
+            return Normalize(s);
+        }
     }
 
     public sealed class PathGuard
     {
         private readonly List<string> _roots = new List<string>();
+        private readonly bool _strict;
 
-        public PathGuard(IEnumerable<string> roots)
+        public PathGuard(IEnumerable<string> roots) : this(roots, false) { }
+
+        public PathGuard(IEnumerable<string> roots, bool strict)
         {
+            _strict = strict;
             foreach (string root in roots)
             {
                 string r = DevicePaths.Normalize(root).TrimEnd('\\');
@@ -583,7 +614,7 @@ namespace GarminMusicManager.Core
         public bool IsAllowed(string path)
         {
             string p;
-            try { p = DevicePaths.Normalize(path); }
+            try { p = _strict ? DevicePaths.NormalizeForWrite(path) : DevicePaths.Normalize(path); }
             catch (ArgumentException) { return false; }
             foreach (string root in _roots)
             {
@@ -618,22 +649,28 @@ namespace GarminMusicManager.Core
             if (text == null) return result;
             if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1);
             string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            string folder = "";
+            try { folder = DevicePaths.Normalize(playlistFolder).TrimEnd('\\'); }
+            catch (ArgumentException) { folder = ""; }
             foreach (string line in lines)
             {
                 string trimmed = line.Trim();
                 if (trimmed.Length == 0 || trimmed.StartsWith("#", StringComparison.Ordinal)) continue;
-                string path;
-                try { path = DevicePaths.Normalize(trimmed); }
-                catch (ArgumentException) { continue; }
-                if (path.Length == 0) continue;
-                if (path.IndexOf('\\') < 0)
-                {
-                    string folder = DevicePaths.Normalize(playlistFolder).TrimEnd('\\');
-                    path = folder.Length == 0 ? path : folder + "\\" + path;
-                }
                 PlaylistEntry entry = new PlaylistEntry();
                 entry.RawLine = line;
-                entry.Path = path;
+                try { entry.RawPath = DevicePaths.Normalize(trimmed); }
+                catch (ArgumentException)
+                {
+                    entry.RawPath = trimmed;
+                    entry.Path = trimmed;
+                    entry.IsDangling = true;
+                    result.Add(entry);
+                    continue;
+                }
+                if (entry.RawPath.Length == 0) continue;
+                entry.Path = entry.RawPath;
+                if (entry.RawPath.IndexOf('\\') < 0 && folder.Length > 0)
+                    entry.Path = folder + "\\" + entry.RawPath;
                 result.Add(entry);
             }
             return result;
@@ -839,12 +876,39 @@ namespace GarminMusicManager.Core
             PlaylistInfo p;
             if (!_playlists.TryGetValue(key, out p))
                 throw new InvalidOperationException("Unknown playlist: " + playlistPath);
-            List<string> keep = new List<string>();
-            foreach (PlaylistEntry e in p.Entries)
+            if (string.IsNullOrEmpty(p.OriginalText))
             {
-                if (!removedTrackPaths.Contains(e.Path)) keep.Add(e.Path);
+                List<string> keepPaths = new List<string>();
+                foreach (PlaylistEntry e in p.Entries)
+                    if (!removedTrackPaths.Contains(e.Path)) keepPaths.Add(e.Path);
+                return M3uCodec.Write(keepPaths);
             }
-            return M3uCodec.Write(keep);
+            string text = p.OriginalText;
+            if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1);
+            string newline = text.IndexOf("\r\n", StringComparison.Ordinal) >= 0 ? "\r\n" : "\n";
+            string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            StringBuilder sb = new StringBuilder();
+            foreach (string line in lines)
+            {
+                string trimmed = line.Trim();
+                if (trimmed.Length == 0 || trimmed.StartsWith("#", StringComparison.Ordinal))
+                {
+                    sb.Append(line).Append(newline);
+                    continue;
+                }
+                PlaylistEntry entry = FindEntryByRawLine(p, line);
+                if (entry == null) { sb.Append(line).Append(newline); continue; }
+                if (removedTrackPaths.Contains(entry.Path)) continue;
+                sb.Append(line).Append(newline);
+            }
+            return sb.ToString();
+        }
+
+        private static PlaylistEntry FindEntryByRawLine(PlaylistInfo p, string line)
+        {
+            foreach (PlaylistEntry e in p.Entries)
+                if (e.RawLine == line) return e;
+            return null;
         }
     }
 }
@@ -947,6 +1011,8 @@ namespace GarminMusicManager.Tests
         public string StorageName { get { return "Internal"; } }
         private readonly Dictionary<string, byte[]> _files = new Dictionary<string, byte[]>();
         private readonly List<WpdEntry> _entries = new List<WpdEntry>();
+        private int _next = 1;
+        public readonly HashSet<string> FailDeletes = new HashSet<string>();
 
         public void Open(string pnpDeviceId) { }
         public IList<WpdEntry> EnumerateAll() { return _entries; }
@@ -954,8 +1020,30 @@ namespace GarminMusicManager.Tests
         public void AddFile(string objectId, byte[] data) { _files[objectId] = data; }
         public byte[] ReadFile(string objectId) { return _files[objectId]; }
         public string ReadTextFile(string objectId) { return Encoding.UTF8.GetString(_files[objectId]); }
-        public string WriteTextFile(string parentObjectId, string name, string text) { return name; }
-        public void DeleteObject(string objectId) { }
+
+        public string WriteTextFile(string parentObjectId, string name, string text)
+        {
+            WpdEntry parent = null;
+            foreach (WpdEntry e in _entries) if (e.ObjectId == parentObjectId) parent = e;
+            if (parent == null) throw new InvalidOperationException("parent not found: " + parentObjectId);
+            string id = "G" + (_next++).ToString();
+            byte[] data = Encoding.UTF8.GetBytes(text);
+            _files[id] = data;
+            WpdEntry entry = new WpdEntry();
+            entry.ObjectId = id; entry.ParentId = parentObjectId; entry.Name = name;
+            entry.Path = parent.Path.Length == 0 ? name : parent.Path + "\\" + name;
+            entry.Size = (ulong)data.Length;
+            _entries.Add(entry);
+            return id;
+        }
+
+        public void DeleteObject(string objectId)
+        {
+            if (FailDeletes.Contains(objectId)) throw new InvalidOperationException("simulated delete failure: " + objectId);
+            _files.Remove(objectId);
+            _entries.RemoveAll(delegate(WpdEntry e) { return e.ObjectId == objectId; });
+        }
+
         public ulong GetFreeSpace() { return 1024UL * 1024UL * 1024UL; }
         public void Dispose() { }
     }
@@ -1010,6 +1098,7 @@ namespace GarminMusicManager.Core
             foreach (DuplicateGroup g in groups)
             {
                 if (g.Candidates.Count == 0) continue;
+                int original = g.Candidates.Count;
                 byte[] keeper = session.ReadFile(g.Keeper.ObjectId);
                 string keeperHash = Hash(keeper);
                 List<TrackInfo> keep = new List<TrackInfo>();
@@ -1019,6 +1108,7 @@ namespace GarminMusicManager.Core
                     if (Hash(data) == keeperHash) keep.Add(candidate);
                 }
                 g.Candidates = keep;
+                g.Verified = (keep.Count == original && original > 0);
             }
         }
 
@@ -1173,6 +1263,14 @@ namespace GarminMusicManager.Core.Wpd
         }
 
         private delegate void StringCall(IntPtr buf, ref uint len);
+    }
+
+    public static class WpdSessionFactory
+    {
+        public static IList<WpdDeviceInfo> FindDevices()
+        {
+            return WpdRawInterop.FindDevices();
+        }
     }
 }
 ```
@@ -1529,7 +1627,7 @@ namespace GarminMusicManager.Core.Wpd
                 (System.Runtime.InteropServices.ComTypes.IStream)apiStream;
             try
             {
-                stream.Write(data, 0, data.Length);
+                stream.Write(data, data.Length, IntPtr.Zero);
                 stream.Commit(0);
             }
             finally { Marshal.ReleaseComObject(apiStream); }
@@ -1551,6 +1649,12 @@ namespace GarminMusicManager.Core.Wpd
             finally { WpdRawInterop.PropVariantClear(ref variant); }
             Api.IPortableDevicePropVariantCollection results = null;
             _content.Delete(0, collection, ref results);
+            if (results != null)
+            {
+                uint failed = 0;
+                results.GetCount(ref failed);
+                if (failed > 0) throw new InvalidOperationException("WPD delete failed for " + objectId);
+            }
         }
 
         public ulong GetFreeSpace()
@@ -1641,6 +1745,17 @@ namespace GarminMusicManager.Tests
             Check.True(paths.AudioExtensions.Contains(".mp3"), "mp3");
             Check.True(paths.PlaylistExtensions.Contains(".m3u8"), "m3u8");
             Check.True(paths.Guard.IsAllowed("Music\\a.mp3"), "guard");
+            Check.True(paths.RootTrusted, "trusted root");
+        }
+
+        [Test]
+        public static void UntrustedRootFallsBack()
+        {
+            string xml = "<Device><MassStorageMode><DataType><Name>MEDIA_TRACK</Name><Files><File><Location><Path>Garmin</Path></Location></File></Files></DataType></MassStorageMode></Device>";
+            GarminPaths paths = GarminDeviceXml.Parse(xml);
+            Check.True(!paths.RootTrusted, "Garmin root must be untrusted");
+            Check.Equal("Music", paths.TrackRoot, "fallback track");
+            Check.True(!paths.WriteGuard.IsAllowed("Garmin\\x.bin"), "write guard");
         }
 
         [Test]
@@ -1674,12 +1789,15 @@ namespace GarminMusicManager.Core.Garmin
         public List<string> AudioExtensions { get; set; }
         public List<string> PlaylistExtensions { get; set; }
         public PathGuard Guard { get; set; }
+        public PathGuard WriteGuard { get; set; }
+        public bool RootTrusted { get; set; }
         public GarminPaths()
         {
             TrackRoot = "Music";
             PlaylistRoot = "Music";
             AudioExtensions = new List<string>();
             PlaylistExtensions = new List<string>();
+            RootTrusted = false;
         }
     }
 
@@ -1723,6 +1841,13 @@ namespace GarminMusicManager.Core.Garmin
             }
             if (tracks.Count > 0) result.TrackRoot = DevicePaths.Normalize(tracks[0]);
             if (lists.Count > 0) result.PlaylistRoot = DevicePaths.Normalize(lists[0]);
+            result.RootTrusted = (tracks.Count > 0 || lists.Count > 0)
+                && IsSafeMediaRoot(result.TrackRoot) && IsSafeMediaRoot(result.PlaylistRoot);
+            if (!result.RootTrusted)
+            {
+                result.TrackRoot = "Music";
+                result.PlaylistRoot = "Music";
+            }
             if (result.AudioExtensions.Count == 0)
                 result.AudioExtensions.AddRange(new string[] { ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".wav" });
             if (result.PlaylistExtensions.Count == 0)
@@ -1731,7 +1856,21 @@ namespace GarminMusicManager.Core.Garmin
             if (!string.IsNullOrEmpty(result.TrackRoot)) roots.Add(result.TrackRoot);
             if (!string.IsNullOrEmpty(result.PlaylistRoot) && !roots.Contains(result.PlaylistRoot)) roots.Add(result.PlaylistRoot);
             result.Guard = new PathGuard(roots);
+            result.WriteGuard = new PathGuard(roots, true);
             return result;
+        }
+
+        private static bool IsSafeMediaRoot(string root)
+        {
+            if (string.IsNullOrEmpty(root)) return false;
+            if (root.StartsWith("\\") || root.StartsWith("/")) return false;
+            if (root.IndexOf(':') >= 0) return false;
+            if (root.IndexOf("..", StringComparison.Ordinal) >= 0) return false;
+            if (root.IndexOf('\\') >= 0 || root.IndexOf('/') >= 0) return false;
+            string[] reserved = { "Garmin", "System", "Primary", "Internal", "Apps", "Settings" };
+            foreach (string r in reserved)
+                if (string.Equals(root, r, StringComparison.OrdinalIgnoreCase)) return false;
+            return true;
         }
 
         private static IEnumerable<XElement> Descendants(XElement element, string localName)
@@ -1812,6 +1951,37 @@ namespace GarminMusicManager.Tests
             Check.Equal(0, report.OrphanTrackCount, "orphans");
         }
 
+        [Test]
+        public static void ResolvesRelativeEntryAgainstPlaylistFolder()
+        {
+            FakeWpdSession fake = new FakeWpdSession();
+            Add(fake, "D", "", "Music", true, 0);
+            Add(fake, "F1", "D", "Music\\Sub", true, 0);
+            Add(fake, "F2", "F1", "Music\\Sub\\Album", true, 0);
+            Add(fake, "T1", "F2", "Music\\Sub\\Album\\song.mp3", false, 100);
+            Add(fake, "P1", "F1", "Music\\Sub\\list.m3u8", false, 10);
+            fake.AddFile("T1", new byte[] { 1 });
+            fake.AddFile("P1", Encoding.UTF8.GetBytes("Album\\song.mp3\r\n"));
+            ScanReport report = DeviceScanner.Scan(fake, GarminDeviceXml.Parse("<Device />"));
+            Check.True(report.ReferenceResolutionComplete, "complete");
+            Check.Equal(1, report.Playlists[0].Entries.Count, "entries");
+            Check.Equal("T1", report.Playlists[0].Entries[0].Track.ObjectId, "resolved to T1");
+        }
+
+        [Test]
+        public static void UnresolvedEntryMarksReportIncomplete()
+        {
+            FakeWpdSession fake = new FakeWpdSession();
+            Add(fake, "D", "", "Music", true, 0);
+            Add(fake, "T1", "D", "Music\\x.mp3", false, 100);
+            Add(fake, "P1", "D", "Music\\list.m3u8", false, 10);
+            fake.AddFile("T1", new byte[] { 1 });
+            fake.AddFile("P1", Encoding.UTF8.GetBytes("Missing\\song.mp3\r\n"));
+            ScanReport report = DeviceScanner.Scan(fake, GarminDeviceXml.Parse("<Device />"));
+            Check.True(!report.ReferenceResolutionComplete, "incomplete");
+            Check.Equal(1, report.UnresolvedReferenceCount, "unresolved");
+        }
+
         private static void Add(FakeWpdSession fake, string id, string parentId, string path, bool folder, ulong size)
         {
             WpdEntry e = new WpdEntry();
@@ -1859,18 +2029,39 @@ namespace GarminMusicManager.Core.Scan
                 {
                     PlaylistInfo p = new PlaylistInfo();
                     p.File = e; p.Name = Path.GetFileNameWithoutExtension(e.Name);
-                    IList<PlaylistEntry> entries = M3uCodec.Parse(session.ReadTextFile(e.ObjectId), paths.PlaylistRoot);
+                    string text = session.ReadTextFile(e.ObjectId);
+                    p.OriginalText = text;
+                    string folder = Path.GetDirectoryName(e.Path.Replace('/', '\\'));
+                    IList<PlaylistEntry> entries = M3uCodec.Parse(text, folder);
                     p.Entries.AddRange(entries);
                     playlists.Add(p);
                 }
             }
+            int ambiguous = 0, unresolved = 0;
             foreach (PlaylistInfo p in playlists)
             {
+                string folder = Path.GetDirectoryName(p.File.Path.Replace('/', '\\'));
                 foreach (PlaylistEntry entry in p.Entries)
                 {
-                    TrackInfo t;
-                    if (tracksByPath.TryGetValue(entry.Path, out t)) entry.Track = t;
-                    else entry.IsDangling = true;
+                    if (entry.IsDangling) { unresolved++; continue; }
+                    TrackInfo rootTrack, relativeTrack;
+                    bool rootHit = tracksByPath.TryGetValue(entry.Path, out rootTrack);
+                    bool relativeHit = false;
+                    string relativePath = null;
+                    try
+                    {
+                        relativePath = DevicePaths.Normalize(folder + "\\" + entry.RawPath);
+                        relativeHit = tracksByPath.TryGetValue(relativePath, out relativeTrack);
+                    }
+                    catch (ArgumentException) { relativeTrack = null; }
+                    if (rootHit && relativeHit && !ReferenceEquals(rootTrack, relativeTrack))
+                    {
+                        entry.IsAmbiguous = true;
+                        ambiguous++;
+                    }
+                    else if (rootHit) entry.Track = rootTrack;
+                    else if (relativeHit) { entry.Track = relativeTrack; entry.Path = relativePath; }
+                    else { entry.IsDangling = true; unresolved++; }
                 }
             }
             PlaylistIndex index = PlaylistIndex.Build(playlists);
@@ -1891,6 +2082,14 @@ namespace GarminMusicManager.Core.Scan
             report.Duplicates = new List<DuplicateGroup>(duplicates);
             report.DuplicateGroupCount = duplicates.Count;
             foreach (DuplicateGroup g in duplicates) report.DuplicateExtraCount += g.Tracks.Count - 1;
+            foreach (DuplicateGroup g in duplicates)
+            {
+                if (g.Verified) report.VerifiedDuplicateGroupCount++;
+                else report.SuspectedDuplicateGroupCount++;
+            }
+            report.AmbiguousReferenceCount = ambiguous;
+            report.UnresolvedReferenceCount = unresolved;
+            report.ReferenceResolutionComplete = (ambiguous == 0 && unresolved == 0);
             foreach (PlaylistInfo p in playlists)
             {
                 report.PlaylistEntryCount += p.Entries.Count;
@@ -1937,8 +2136,9 @@ private static int Report(string[] args)
         ScanReport report = DeviceScanner.Scan(session, paths);
         Console.WriteLine("tracks=" + report.TrackCount + " playlists=" + report.PlaylistCount
             + " entries=" + report.PlaylistEntryCount + " dangling=" + report.DanglingEntryCount
-            + " orphans=" + report.OrphanTrackCount + " dupGroups=" + report.DuplicateGroupCount
-            + " dupExtras=" + report.DuplicateExtraCount);
+            + " ambiguous=" + report.AmbiguousReferenceCount + " unresolved=" + report.UnresolvedReferenceCount
+            + " orphans=" + report.OrphanTrackCount + " suspectedDup=" + report.SuspectedDuplicateGroupCount
+            + " verifiedDup=" + report.VerifiedDuplicateGroupCount + " dupExtras=" + report.DuplicateExtraCount);
         string dir = Path.GetDirectoryName(Path.GetFullPath(outPath));
         if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
         JavaScriptSerializer serializer = new JavaScriptSerializer();
@@ -1981,7 +2181,10 @@ git commit -m "feat: add device scan and JSON report"
 ```csharp
 using System;
 using System.Diagnostics;
+using System.IO;
+using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 
 namespace GarminMusicManager.Core.Safety
 {
@@ -2010,6 +2213,48 @@ namespace GarminMusicManager.Core.Safety
             }
         }
     }
+
+    public sealed class WriteApproval
+    {
+        public string PnpId { get; set; }
+        public string StorageObjectId { get; set; }
+        public string IssuedUtc { get; set; }
+        public string Nonce { get; set; }
+        public WriteApproval() { PnpId = ""; StorageObjectId = ""; IssuedUtc = ""; Nonce = ""; }
+    }
+
+    public static class WriteApprovalStore
+    {
+        public static void Issue(string pnpId, string storageObjectId)
+        {
+            WriteApproval approval = new WriteApproval();
+            approval.PnpId = pnpId;
+            approval.StorageObjectId = storageObjectId;
+            approval.IssuedUtc = DateTime.UtcNow.ToString("o");
+            approval.Nonce = Guid.NewGuid().ToString("N");
+            File.WriteAllText(ApprovalPath(), new JavaScriptSerializer().Serialize(approval), new UTF8Encoding(false));
+        }
+
+        public static void Require(string pnpId, string storageObjectId)
+        {
+            if (!File.Exists(ApprovalPath()))
+                throw new InvalidOperationException("No write approval. Run test-write --confirm first.");
+            WriteApproval approval = new JavaScriptSerializer().Deserialize<WriteApproval>(File.ReadAllText(ApprovalPath()));
+            if (approval.PnpId != pnpId || approval.StorageObjectId != storageObjectId)
+                throw new InvalidOperationException("Write approval belongs to a different device or storage. Re-run test-write.");
+            DateTime issued = DateTime.Parse(approval.IssuedUtc, null,
+                System.Globalization.DateTimeStyles.RoundtripKind);
+            if (DateTime.UtcNow - issued > TimeSpan.FromHours(2))
+                throw new InvalidOperationException("Write approval expired. Re-run test-write.");
+        }
+
+        private static string ApprovalPath()
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GarminMusicManager");
+            Directory.CreateDirectory(dir);
+            return Path.Combine(dir, "write-approval.json");
+        }
+    }
 }
 ```
 
@@ -2032,34 +2277,110 @@ private static int TestWrite(string[] args)
     using (WpdSession session = new WpdSession())
     {
         session.Open(target.PnpId);
-        WpdEntry playlistFolder = FindFolderByPath(session, "Music");
-        if (playlistFolder == null) { Console.WriteLine("Music folder not found"); return 5; }
-        string name = "_gmm_write_test.m3u8";
+        GarminPaths paths = LoadPaths(session);
+        if (!paths.RootTrusted) { Console.WriteLine("ROOT_UNTRUSTED"); return 9; }
+        WpdEntry folder = FindFolderByPath(session, paths.PlaylistRoot);
+        if (folder == null) { Console.WriteLine("Playlist root not found: " + paths.PlaylistRoot); return 5; }
+        if (session.GetFreeSpace() < 1024UL * 1024UL) { Console.WriteLine("NOT_ENOUGH_SPACE"); return 10; }
+        string name = "_gmm_write_test_" + Guid.NewGuid().ToString("N") + ".m3u8";
         string text = "Music\\_gmm_test.mp3\r\n";
-        string objectId = session.WriteTextFile(playlistFolder.ObjectId, name, text);
-        string readBack = session.ReadTextFile(objectId);
+        session.WriteTextFile(folder.ObjectId, name, text);
+        string expectedPath = DevicePaths.Normalize(paths.PlaylistRoot + "\\" + name);
+        WpdEntry created = FindEntryByPath(session, expectedPath);
+        if (created == null || created.ParentId != folder.ObjectId)
+        {
+            Console.WriteLine("WRITE_TEST_FAILED: created object not found in expected parent");
+            return 6;
+        }
+        string readBack = session.ReadTextFile(created.ObjectId);
         if (readBack != text)
         {
             Console.WriteLine("WRITE_TEST_FAILED: read-back mismatch");
             return 6;
         }
-        session.DeleteObject(objectId);
+        session.DeleteObject(created.ObjectId);
+        if (FindEntryByPath(session, expectedPath) != null)
+        {
+            Console.WriteLine("WRITE_TEST_FAILED: delete did not take effect");
+            return 11;
+        }
+        WriteApprovalStore.Issue(target.PnpId, session.StorageObjectId);
         Console.WriteLine("WRITE_TEST_OK");
     }
     return 0;
+}
+
+private static int CreateTestPlaylist(string[] args)
+{
+    if (Array.IndexOf(args, "--confirm") < 0) { Console.WriteLine("Refusing to write without --confirm"); return 4; }
+    Preflight.AcquireSingleInstance();
+    Preflight.RefuseIfExpressRunning();
+    WpdDeviceInfo target = FindForerunner();
+    if (target == null) { Console.WriteLine("WATCH_NOT_READY"); return 3; }
+    using (WpdSession session = new WpdSession())
+    {
+        session.Open(target.PnpId);
+        GarminPaths paths = LoadPaths(session);
+        if (!paths.RootTrusted) { Console.WriteLine("ROOT_UNTRUSTED"); return 9; }
+        WriteApprovalStore.Require(target.PnpId, session.StorageObjectId);
+        WpdEntry folder = FindFolderByPath(session, paths.PlaylistRoot);
+        if (folder == null) { Console.WriteLine("Playlist root not found"); return 5; }
+        string name = "_gmm_delete_test_" + Guid.NewGuid().ToString("N") + ".m3u8";
+        session.WriteTextFile(folder.ObjectId, name, "Music\\_gmm_test.mp3\r\n");
+        Console.WriteLine("CREATE_TEST_PLAYLIST_OK name=" + System.IO.Path.GetFileNameWithoutExtension(name));
+    }
+    return 0;
+}
+
+private static GarminPaths LoadPaths(IWpdSession session)
+{
+    WpdEntry xmlEntry = FindEntryByPath(session, "Garmin\\GarminDevice.xml");
+    return GarminDeviceXml.Parse(xmlEntry == null ? "" : session.ReadTextFile(xmlEntry.ObjectId));
+}
+
+private static WpdEntry FindEntryByPath(IWpdSession session, string path)
+{
+    string key = DevicePaths.Normalize(path);
+    foreach (WpdEntry e in session.EnumerateAll())
+        if (string.Equals(DevicePaths.Normalize(e.Path), key, StringComparison.OrdinalIgnoreCase)) return e;
+    return null;
+}
+
+private static WpdEntry FindFolderByPath(IWpdSession session, string path)
+{
+    WpdEntry e = FindEntryByPath(session, path);
+    return e != null && e.IsFolder ? e : null;
+}
+
+private static WpdDeviceInfo FindForerunner()
+{
+    foreach (WpdDeviceInfo d in WpdSessionFactory.FindDevices())
+        if (d.FriendlyName.IndexOf("Forerunner", StringComparison.OrdinalIgnoreCase) >= 0) return d;
+    return null;
 }
 ```
 
 Add helpers `FindForerunner()` (same as `Report`) and `FindFolderByPath(session, path)` in `CliApp`.
 
+Add `using GarminMusicManager.Core.Safety;`, `using GarminMusicManager.Core.Garmin;`, and `using GarminMusicManager.Core.Wpd;` to `CliApp`.
+
 - [ ] **Step 3: Build**
 
 Run: `build.cmd` → compiles.
 
+Add routing to `CliApp.Run`:
+
+```csharp
+if (args[0] == "test-write") return TestWrite(args);
+if (args[0] == "create-test-playlist") return CreateTestPlaylist(args);
+```
+
+The probe uses a unique name and is deleted after verification, so it overwrites no existing data and needs no playlist backup. Bulk writes still back up all playlists before execution.
+
 - [ ] **Step 4: Manual gate (watch connected)**
 
 Run: `bin\GarminMusicManager.exe test-write --confirm`
-Expected: `WRITE_TEST_OK`. If it fails, stop; do not proceed to Task 10/11.
+Expected: `WRITE_TEST_OK` and a write approval issued for this device/storage. If it fails, stop; do not proceed to Task 10/11.
 
 - [ ] **Step 5: Commit**
 
@@ -2102,14 +2423,23 @@ namespace GarminMusicManager.Core.Safety
             List<Dictionary<string, string>> manifest = new List<Dictionary<string, string>>();
             foreach (PlaylistInfo p in playlists)
             {
-                string safe = p.File.Path.Replace('\\', '_').Replace('/', '_');
-                File.WriteAllText(Path.Combine(dir, safe), session.ReadTextFile(p.File.ObjectId), new UTF8Encoding(false));
+                string safe = PathHash(p.File.Path) + ".m3u8";
+                File.WriteAllBytes(Path.Combine(dir, safe), session.ReadFile(p.File.ObjectId));
                 Dictionary<string, string> row = new Dictionary<string, string>();
-                row["path"] = p.File.Path; row["objectId"] = p.File.ObjectId;
+                row["path"] = p.File.Path; row["objectId"] = p.File.ObjectId; row["backupFile"] = safe;
                 manifest.Add(row);
             }
             JavaScriptSerializer serializer = new JavaScriptSerializer();
             File.WriteAllText(Path.Combine(Root, "playlists.json"), serializer.Serialize(manifest), new UTF8Encoding(false));
+        }
+
+        private static string PathHash(string path)
+        {
+            using (SHA1 sha = SHA1.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(path));
+                return BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
+            }
         }
 
         public void WritePlan(object plan) { File.WriteAllText(Path.Combine(Root, "plan.json"), new JavaScriptSerializer().Serialize(plan), new UTF8Encoding(false)); }
@@ -2118,7 +2448,7 @@ namespace GarminMusicManager.Core.Safety
 }
 ```
 
-C# 5: add `using GarminMusicManager.Core;` and `using GarminMusicManager.Core.Wpd;` to the file.
+C# 5: add `using GarminMusicManager.Core;`, `using GarminMusicManager.Core.Wpd;`, `using System.Security.Cryptography;`, and `using System.Text;` to the file. Backups store the raw playlist bytes under hash-based names, so `Music\A_B.m3u8` and `Music\A\B.m3u8` cannot collide. Backups do not include audio; deleting tracks cannot be undone from these backups, and the CLI/README must say so.
 
 - [ ] **Step 2: Implement `PlaylistDeleteService`**
 
@@ -2154,6 +2484,15 @@ namespace GarminMusicManager.Core.Services
 
     public sealed class PlaylistDeleteService
     {
+        public static bool TryParseMode(string text, out DeleteMode mode)
+        {
+            if (text == "playlist") { mode = DeleteMode.PlaylistOnly; return true; }
+            if (text == "exclusive") { mode = DeleteMode.ExclusiveTracks; return true; }
+            if (text == "all") { mode = DeleteMode.AllTracks; return true; }
+            mode = DeleteMode.PlaylistOnly;
+            return false;
+        }
+
         public static DeletePlan BuildPlan(ScanReport report, PlaylistIndex index, GarminPaths paths, string playlistPath, DeleteMode mode)
         {
             string key = DevicePaths.Normalize(playlistPath);
@@ -2161,6 +2500,9 @@ namespace GarminMusicManager.Core.Services
             foreach (PlaylistInfo p in report.Playlists)
                 if (string.Equals(DevicePaths.Normalize(p.File.Path), key, StringComparison.OrdinalIgnoreCase)) target = p;
             if (target == null) throw new InvalidOperationException("Playlist not found: " + playlistPath);
+            if (!paths.RootTrusted) throw new InvalidOperationException("Untrusted media root; refusing write");
+            if (mode != DeleteMode.PlaylistOnly && !report.ReferenceResolutionComplete)
+                throw new InvalidOperationException("Reference resolution incomplete; refusing refcount-based deletion");
             DeletePlan plan = new DeletePlan();
             plan.PlaylistPath = target.File.Path;
             plan.PlaylistName = target.Name;
@@ -2178,6 +2520,7 @@ namespace GarminMusicManager.Core.Services
                 toDelete.Add(track);
             }
             plan.TrackPaths.AddRange(toDelete);
+            foreach (string track in plan.TrackPaths) paths.WriteGuard.ThrowIfNotAllowed(track);
             plan.SharedTrackPaths.AddRange(shared);
             if (shared.Count > 0)
             {
@@ -2247,27 +2590,57 @@ public static DeleteResult Execute(DeletePlan plan, ScanReport report, IWpdSessi
             if (e.Track != null) tracks[e.Track.Path] = e.Track;
     foreach (string path in plan.TrackPaths)
     {
-        paths.Guard.ThrowIfNotAllowed(path);
+        paths.WriteGuard.ThrowIfNotAllowed(path);
         if (!tracks.ContainsKey(path)) throw new InvalidOperationException("Track not found: " + path);
     }
-    WpdEntry playlistFolder = WpdLookup.Find(session, paths.PlaylistRoot);
-    if (playlistFolder == null) throw new InvalidOperationException("Playlist root not found: " + paths.PlaylistRoot);
-    // rewrites
+    DeleteResult result = new DeleteResult();
+    // Rewrites: original parent, read back, verify, then continue.
     foreach (PlaylistRewrite rw in plan.Rewrites)
     {
         WpdEntry old = WpdLookup.Find(session, rw.PlaylistPath);
         if (old == null) throw new InvalidOperationException("Playlist not found: " + rw.PlaylistPath);
+        if (old.ObjectId != rw.ObjectId) throw new InvalidOperationException("Playlist object changed: " + rw.PlaylistPath);
+        string parentPath = System.IO.Path.GetDirectoryName(rw.PlaylistPath.Replace('/', '\\'));
+        WpdEntry parent = WpdLookup.Find(session, parentPath);
+        if (parent == null || !parent.IsFolder) throw new InvalidOperationException("Playlist parent not found: " + parentPath);
         session.DeleteObject(old.ObjectId);
-        string name = Path.GetFileName(rw.PlaylistPath.Replace('\\', '/'));
-        session.WriteTextFile(playlistFolder.ObjectId, name, rw.NewContent);
+        string name = System.IO.Path.GetFileName(rw.PlaylistPath.Replace('\\', '/'));
+        session.WriteTextFile(parent.ObjectId, name, rw.NewContent);
+        WpdEntry written = WpdLookup.Find(session, rw.PlaylistPath);
+        if (written == null || session.ReadTextFile(written.ObjectId) != rw.NewContent)
+            throw new InvalidOperationException("Rewrite verification failed for " + rw.PlaylistPath);
+        result.CompletedSteps.Add("rewrite:" + rw.PlaylistPath);
     }
-    // tracks
-    foreach (string path in plan.TrackPaths) session.DeleteObject(tracks[path].ObjectId);
-    // playlist
+    // Tracks: delete and verify absence; stop before deleting the target playlist on failure.
+    foreach (string path in plan.TrackPaths)
+    {
+        TrackInfo track = tracks[path];
+        WpdEntry current = WpdLookup.Find(session, path);
+        if (current == null || current.ObjectId != track.ObjectId || current.IsFolder)
+        {
+            result.FailedTracks.Add(track);
+            continue;
+        }
+        try { session.DeleteObject(track.ObjectId); }
+        catch (Exception) { result.FailedTracks.Add(track); continue; }
+        if (WpdLookup.Find(session, path) != null)
+        {
+            result.FailedTracks.Add(track);
+            continue;
+        }
+        result.DeletedTracks++;
+        result.CompletedSteps.Add("delete-track:" + path);
+    }
+    if (result.FailedTracks.Count > 0) return result;
+    // Target playlist last.
+    WpdEntry target = WpdLookup.Find(session, plan.PlaylistPath);
+    if (target == null || target.ObjectId != plan.PlaylistObjectId)
+        throw new InvalidOperationException("Playlist object changed: " + plan.PlaylistPath);
     session.DeleteObject(plan.PlaylistObjectId);
-    DeleteResult result = new DeleteResult();
-    result.DeletedTracks = plan.TrackPaths.Count;
+    if (WpdLookup.Find(session, plan.PlaylistPath) != null)
+        throw new InvalidOperationException("Playlist deletion did not take effect: " + plan.PlaylistPath);
     result.DeletedPlaylist = plan.PlaylistPath;
+    result.CompletedSteps.Add("delete-playlist:" + plan.PlaylistPath);
     return result;
     }
 }
@@ -2276,7 +2649,14 @@ public sealed class DeleteResult
 {
     public int DeletedTracks { get; set; }
     public string DeletedPlaylist { get; set; }
-    public DeleteResult() { DeletedPlaylist = ""; }
+    public List<TrackInfo> FailedTracks { get; set; }
+    public List<string> CompletedSteps { get; set; }
+    public DeleteResult()
+    {
+        DeletedPlaylist = "";
+        FailedTracks = new List<TrackInfo>();
+        CompletedSteps = new List<string>();
+    }
 }
 
 public static class WpdLookup
@@ -2307,15 +2687,24 @@ private static int DeletePlaylist(string[] args)
         Console.WriteLine("usage: delete-playlist --name <name> --mode playlist|exclusive|all [--confirm]");
         return 2;
     }
-    DeleteMode mode = modeText == "playlist" ? DeleteMode.PlaylistOnly
-        : (modeText == "exclusive" ? DeleteMode.ExclusiveTracks : DeleteMode.AllTracks);
+    DeleteMode mode;
+    if (!PlaylistDeleteService.TryParseMode(modeText, out mode))
+    {
+        Console.WriteLine("Invalid --mode: " + modeText);
+        return 2;
+    }
     WpdDeviceInfo target = FindForerunner();
     if (target == null) { Console.WriteLine("WATCH_NOT_READY"); return 3; }
+    if (confirm)
+    {
+        Preflight.AcquireSingleInstance();
+        Preflight.RefuseIfExpressRunning();
+    }
     using (WpdSession session = new WpdSession())
     {
         session.Open(target.PnpId);
-        WpdEntry xmlEntry = FindEntryByPath(session, "Garmin\\GarminDevice.xml");
-        GarminPaths paths = GarminDeviceXml.Parse(xmlEntry == null ? "" : session.ReadTextFile(xmlEntry.ObjectId));
+        GarminPaths paths = LoadPaths(session);
+        if (!paths.RootTrusted) { Console.WriteLine("ROOT_UNTRUSTED"); return 9; }
         ScanReport report = DeviceScanner.Scan(session, paths);
         PlaylistInfo found = null;
         foreach (PlaylistInfo p in report.Playlists)
@@ -2325,22 +2714,37 @@ private static int DeletePlaylist(string[] args)
             found = p;
         }
         if (found == null) { Console.WriteLine("Playlist not found: " + name); return 8; }
+        if (mode != DeleteMode.PlaylistOnly && !report.ReferenceResolutionComplete)
+        {
+            Console.WriteLine("REFERENCE_RESOLUTION_INCOMPLETE: refusing refcount-based deletion");
+            return 12;
+        }
         PlaylistIndex index = PlaylistIndex.Build(report.Playlists);
         DeletePlan plan = PlaylistDeleteService.BuildPlan(report, index, paths, found.File.Path, mode);
         Console.WriteLine("playlist=" + plan.PlaylistPath + " tracks=" + plan.TrackPaths.Count
             + " shared=" + plan.SharedTrackPaths.Count + " rewrites=" + plan.Rewrites.Count);
         foreach (string t in plan.TrackPaths) Console.WriteLine("  delete " + t);
         if (!confirm) { Console.WriteLine("DRY_RUN"); return 0; }
-        Preflight.AcquireSingleInstance();
-        Preflight.RefuseIfExpressRunning();
+        WriteApprovalStore.Require(target.PnpId, session.StorageObjectId);
         string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
         BackupService backup = new BackupService(Path.Combine("backups", stamp));
         backup.BackupPlaylists(session, report.Playlists);
         backup.WritePlan(plan);
-        DeleteResult result = PlaylistDeleteService.Execute(plan, report, session, paths);
+        DeleteResult result;
+        try
+        {
+            result = PlaylistDeleteService.Execute(plan, report, session, paths);
+        }
+        catch (Exception ex)
+        {
+            backup.WriteResult("DELETE_FAILED: " + ex.Message);
+            Console.WriteLine("DELETE_FAILED: " + ex.Message + " backup=" + Path.GetFullPath(backup.Root));
+            return 14;
+        }
         backup.WriteResult(result);
         Console.WriteLine("DELETED playlist=" + result.DeletedPlaylist + " tracks=" + result.DeletedTracks
-            + " backup=" + Path.GetFullPath(backup.Root));
+            + " failedTracks=" + result.FailedTracks.Count + " backup=" + Path.GetFullPath(backup.Root));
+        if (result.FailedTracks.Count > 0) return 13;
     }
     return 0;
 }
@@ -2349,21 +2753,6 @@ private static string GetArg(string[] args, string name)
 {
     for (int i = 0; i < args.Length - 1; i++)
         if (args[i] == name) return args[i + 1];
-    return null;
-}
-
-private static WpdEntry FindEntryByPath(IWpdSession session, string path)
-{
-    string key = DevicePaths.Normalize(path);
-    foreach (WpdEntry e in session.EnumerateAll())
-        if (string.Equals(DevicePaths.Normalize(e.Path), key, StringComparison.OrdinalIgnoreCase)) return e;
-    return null;
-}
-
-private static WpdDeviceInfo FindForerunner()
-{
-    foreach (WpdDeviceInfo d in WpdSessionFactory.FindDevices())
-        if (d.FriendlyName.IndexOf("Forerunner", StringComparison.OrdinalIgnoreCase) >= 0) return d;
     return null;
 }
 ```
@@ -2387,6 +2776,8 @@ namespace GarminMusicManager.Tests
             GarminPaths p = new GarminPaths();
             p.TrackRoot = "Music"; p.PlaylistRoot = "Music";
             p.Guard = new PathGuard(new string[] { "Music" });
+            p.WriteGuard = new PathGuard(new string[] { "Music" }, true);
+            p.RootTrusted = true;
             return p;
         }
 
@@ -2408,9 +2799,43 @@ namespace GarminMusicManager.Tests
             Add(a, "Music\\x.mp3"); Add(a, "Music\\y.mp3");
             PlaylistInfo b = new PlaylistInfo();
             b.Name = "B"; b.File = new WpdEntry(); b.File.Path = "Music\\B.m3u8"; b.File.ObjectId = "PB";
+            Add(b, "Music\\y.mp3"); Add(b, "Music\\z.mp3");
+            r.Playlists.Add(a); r.Playlists.Add(b);
+            r.ReferenceResolutionComplete = true;
+            return r;
+        }
+
+        private static ScanReport ReportBOnlyY()
+        {
+            ScanReport r = new ScanReport();
+            PlaylistInfo a = new PlaylistInfo();
+            a.Name = "A"; a.File = new WpdEntry(); a.File.Path = "Music\\A.m3u8"; a.File.ObjectId = "PA";
+            Add(a, "Music\\x.mp3"); Add(a, "Music\\y.mp3");
+            PlaylistInfo b = new PlaylistInfo();
+            b.Name = "B"; b.File = new WpdEntry(); b.File.Path = "Music\\B.m3u8"; b.File.ObjectId = "PB";
             Add(b, "Music\\y.mp3");
             r.Playlists.Add(a); r.Playlists.Add(b);
+            r.ReferenceResolutionComplete = true;
             return r;
+        }
+
+        [Test]
+        public static void InvalidModeIsRejected()
+        {
+            DeleteMode mode;
+            Check.True(!PlaylistDeleteService.TryParseMode("exlusive", out mode), "invalid mode");
+            Check.True(PlaylistDeleteService.TryParseMode("all", out mode), "valid mode");
+        }
+
+        [Test]
+        public static void AllRefusesToEmptyOtherPlaylist()
+        {
+            ScanReport r = ReportBOnlyY();
+            PlaylistIndex idx = PlaylistIndex.Build(r.Playlists);
+            bool threw = false;
+            try { PlaylistDeleteService.BuildPlan(r, idx, Paths(), "Music\\A.m3u8", DeleteMode.AllTracks); }
+            catch (InvalidOperationException) { threw = true; }
+            Check.True(threw, "must refuse to empty another playlist");
         }
 
         [Test]
@@ -2441,6 +2866,47 @@ namespace GarminMusicManager.Tests
             Check.Equal(2, plan.TrackPaths.Count, "all tracks");
             Check.Equal(1, plan.Rewrites.Count, "rewrite");
             Check.Equal("Music\\B.m3u8", plan.Rewrites[0].PlaylistPath, "rewrite target");
+            Check.True(plan.Rewrites[0].NewContent.Contains("z.mp3"), "rewrite keeps z");
+        }
+
+        [Test]
+        public static void ExclusiveBlockedWhenReferencesIncomplete()
+        {
+            ScanReport r = Report();
+            r.ReferenceResolutionComplete = false;
+            PlaylistIndex idx = PlaylistIndex.Build(r.Playlists);
+            bool threw = false;
+            try { PlaylistDeleteService.BuildPlan(r, idx, Paths(), "Music\\A.m3u8", DeleteMode.ExclusiveTracks); }
+            catch (InvalidOperationException) { threw = true; }
+            Check.True(threw, "must refuse incomplete refs");
+        }
+
+        private static void AddFake(FakeWpdSession fake, string id, string parentId, string path, bool folder)
+        {
+            WpdEntry e = new WpdEntry();
+            e.ObjectId = id; e.ParentId = parentId; e.Path = path; e.IsFolder = folder;
+            e.Name = path.Substring(path.LastIndexOf('\\') + 1);
+            fake.AddEntry(e);
+        }
+
+        [Test]
+        public static void ExecuteStopsBeforePlaylistWhenTrackFails()
+        {
+            ScanReport r = Report();
+            PlaylistIndex idx = PlaylistIndex.Build(r.Playlists);
+            DeletePlan plan = PlaylistDeleteService.BuildPlan(r, idx, Paths(), "Music\\A.m3u8", DeleteMode.AllTracks);
+            FakeWpdSession fake = new FakeWpdSession();
+            AddFake(fake, "D", "", "Music", true);
+            AddFake(fake, "PA", "D", "Music\\A.m3u8", false);
+            AddFake(fake, "PB", "D", "Music\\B.m3u8", false);
+            AddFake(fake, "Music\\x.mp3", "D", "Music\\x.mp3", false);
+            AddFake(fake, "Music\\y.mp3", "D", "Music\\y.mp3", false);
+            AddFake(fake, "Music\\z.mp3", "D", "Music\\z.mp3", false);
+            fake.FailDeletes.Add("Music\\y.mp3");
+            DeleteResult result = PlaylistDeleteService.Execute(plan, r, fake, Paths());
+            Check.Equal(1, result.FailedTracks.Count, "one failed track");
+            Check.Equal("Music\\y.mp3", result.FailedTracks[0].Path, "y");
+            Check.True(WpdLookup.Find(fake, "Music\\A.m3u8") != null, "playlist kept on failure");
         }
     }
 }
@@ -2452,7 +2918,7 @@ Run: `build.cmd test` → pass.
 
 - [ ] **Step 7: Manual gate (watch connected, write test passed)**
 
-Create a disposable playlist via the tool? v1 has no create command. For manual testing, use `test-write` to create `_gmm_write_test.m3u8` and then `delete-playlist --name _gmm_write_test --mode playlist --confirm`. Or use an existing expendable playlist after backup. Do not test on an important playlist.
+Create a disposable playlist via the tool? The successful `test-write` removes its own probe, so it cannot be reused. After `test-write --confirm` passes, run `create-test-playlist --confirm` (Task 9) to create `_gmm_delete_test_<guid>.m3u8` and leave it in place; then `delete-playlist --name <printed name> --mode playlist --confirm`. Do not test on an important playlist.
 
 - [ ] **Step 8: Commit**
 
@@ -2486,36 +2952,147 @@ public static class CleanupService
 {
     public static CleanupPlan BuildPlan(ScanReport report, IWpdSession session, bool includeOrphans)
     {
-    CleanupPlan plan = new CleanupPlan();
-    DuplicateFinder.VerifyCandidates(report.Duplicates, session);
-    foreach (DuplicateGroup g in report.Duplicates)
-        plan.DuplicateTracks.AddRange(g.Candidates);
-    if (includeOrphans)
-    {
-        HashSet<string> dup = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (TrackInfo t in plan.DuplicateTracks) dup.Add(t.Path);
-        foreach (TrackInfo t in report.Orphans) if (!dup.Contains(t.Path)) plan.Orphans.Add(t);
+        if (!report.ReferenceResolutionComplete)
+            throw new InvalidOperationException("Reference resolution incomplete; refusing cleanup");
+        CleanupPlan plan = new CleanupPlan();
+        DuplicateFinder.VerifyCandidates(report.Duplicates, session);
+        report.VerifiedDuplicateGroupCount = 0;
+        report.SuspectedDuplicateGroupCount = 0;
+        foreach (DuplicateGroup g in report.Duplicates)
+        {
+            if (g.Verified) report.VerifiedDuplicateGroupCount++;
+            else report.SuspectedDuplicateGroupCount++;
+        }
+        HashSet<string> duplicateGroupPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (DuplicateGroup g in report.Duplicates)
+        {
+            foreach (TrackInfo t in g.Tracks) duplicateGroupPaths.Add(t.Path);
+            if (g.Verified) plan.DuplicateTracks.AddRange(g.Candidates);
+        }
+        if (includeOrphans)
+        {
+            foreach (TrackInfo t in report.Orphans)
+                if (!duplicateGroupPaths.Contains(t.Path)) plan.Orphans.Add(t);
+        }
+        return plan;
     }
-    return plan;
-}
 
-public static void Execute(CleanupPlan plan, GarminPaths paths, IWpdSession session)
-{
-    foreach (TrackInfo t in plan.DuplicateTracks) paths.Guard.ThrowIfNotAllowed(t.Path);
-    foreach (TrackInfo t in plan.Orphans) paths.Guard.ThrowIfNotAllowed(t.Path);
-    foreach (TrackInfo t in plan.DuplicateTracks) session.DeleteObject(t.ObjectId);
-    foreach (TrackInfo t in plan.Orphans) session.DeleteObject(t.ObjectId);
+    public static void Execute(CleanupPlan plan, GarminPaths paths, IWpdSession session)
+    {
+        if (!paths.RootTrusted) throw new InvalidOperationException("Untrusted media root; refusing cleanup");
+        foreach (TrackInfo t in plan.DuplicateTracks) paths.WriteGuard.ThrowIfNotAllowed(t.Path);
+        foreach (TrackInfo t in plan.Orphans) paths.WriteGuard.ThrowIfNotAllowed(t.Path);
+        foreach (TrackInfo t in plan.DuplicateTracks)
+        {
+            session.DeleteObject(t.ObjectId);
+            if (WpdLookup.Find(session, t.Path) != null) throw new InvalidOperationException("Delete did not take effect: " + t.Path);
+        }
+        foreach (TrackInfo t in plan.Orphans)
+        {
+            session.DeleteObject(t.ObjectId);
+            if (WpdLookup.Find(session, t.Path) != null) throw new InvalidOperationException("Delete did not take effect: " + t.Path);
+        }
     }
 }
 ```
 
 - [ ] **Step 2: Add CLI `clean`**
 
-`clean --unreferenced-duplicates --orphans --confirm`; dry-run prints counts and bytes; backup manifest; execute; print result.
+```csharp
+private static int Clean(string[] args)
+{
+    bool confirm = Array.IndexOf(args, "--confirm") >= 0;
+    bool includeOrphans = Array.IndexOf(args, "--orphans") >= 0;
+    WpdDeviceInfo target = FindForerunner();
+    if (target == null) { Console.WriteLine("WATCH_NOT_READY"); return 3; }
+    if (confirm)
+    {
+        Preflight.AcquireSingleInstance();
+        Preflight.RefuseIfExpressRunning();
+    }
+    using (WpdSession session = new WpdSession())
+    {
+        session.Open(target.PnpId);
+        GarminPaths paths = LoadPaths(session);
+        if (!paths.RootTrusted) { Console.WriteLine("ROOT_UNTRUSTED"); return 9; }
+        ScanReport report = DeviceScanner.Scan(session, paths);
+        CleanupPlan plan = CleanupService.BuildPlan(report, session, includeOrphans);
+        Console.WriteLine("verifiedDupGroups=" + report.VerifiedDuplicateGroupCount
+            + " suspectedDupGroups=" + report.SuspectedDuplicateGroupCount
+            + " dupCandidates=" + plan.DuplicateTracks.Count
+            + " orphans=" + plan.Orphans.Count);
+        if (!confirm) { Console.WriteLine("DRY_RUN"); return 0; }
+        WriteApprovalStore.Require(target.PnpId, session.StorageObjectId);
+        string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+        BackupService backup = new BackupService(Path.Combine("backups", stamp));
+        backup.WritePlan(plan);
+        CleanupService.Execute(plan, paths, session);
+        backup.WriteResult("CLEANED");
+        Console.WriteLine("CLEANED dupTracks=" + plan.DuplicateTracks.Count + " orphans=" + plan.Orphans.Count
+            + " backup=" + Path.GetFullPath(backup.Root));
+    }
+    return 0;
+}
+```
+
+Add `if (args[0] == "clean") return Clean(args);` to `CliApp.Run`. Backups do not contain audio; the confirmation output must say so.
 
 - [ ] **Step 3: Tests**
 
-Fake scan with two identical unreferenced tracks + one referenced; assert only the unreferenced candidate is planned and executed; orphan plan excludes duplicates.
+```csharp
+using System.Collections.Generic;
+using GarminMusicManager.Core;
+using GarminMusicManager.Core.Services;
+
+namespace GarminMusicManager.Tests
+{
+    public static class CleanupTests
+    {
+        private static TrackInfo T(string id, string path)
+        {
+            TrackInfo t = new TrackInfo();
+            t.ObjectId = id; t.Path = path; t.Size = 1; t.DurationTicks = 10;
+            return t;
+        }
+
+        [Test]
+        public static void VerifiedDuplicateIsPlannedAndKeeperExcludedFromOrphans()
+        {
+            TrackInfo keeper = T("1", "Music\\a\\x.mp3");
+            TrackInfo dup = T("2", "Music\\b\\x.mp3");
+            ScanReport r = new ScanReport();
+            r.ReferenceResolutionComplete = true;
+            DuplicateGroup g = new DuplicateGroup();
+            g.Tracks.Add(keeper); g.Tracks.Add(dup); g.Keeper = keeper; g.Candidates.Add(dup);
+            r.Duplicates.Add(g);
+            r.Orphans.Add(keeper); r.Orphans.Add(dup);
+            FakeWpdSession fake = new FakeWpdSession();
+            fake.AddFile("1", new byte[] { 1 });
+            fake.AddFile("2", new byte[] { 1 });
+            CleanupPlan plan = CleanupService.BuildPlan(r, fake, true);
+            Check.Equal(1, plan.DuplicateTracks.Count, "one candidate");
+            Check.Equal(0, plan.Orphans.Count, "keeper excluded");
+        }
+
+        [Test]
+        public static void HashMismatchIsNotDeleted()
+        {
+            TrackInfo keeper = T("1", "Music\\a\\x.mp3");
+            TrackInfo dup = T("2", "Music\\b\\x.mp3");
+            ScanReport r = new ScanReport();
+            r.ReferenceResolutionComplete = true;
+            DuplicateGroup g = new DuplicateGroup();
+            g.Tracks.Add(keeper); g.Tracks.Add(dup); g.Keeper = keeper; g.Candidates.Add(dup);
+            r.Duplicates.Add(g);
+            FakeWpdSession fake = new FakeWpdSession();
+            fake.AddFile("1", new byte[] { 1 });
+            fake.AddFile("2", new byte[] { 2 });
+            CleanupPlan plan = CleanupService.BuildPlan(r, fake, true);
+            Check.Equal(0, plan.DuplicateTracks.Count, "mismatch must not be deleted");
+        }
+    }
+}
+```
 
 - [ ] **Step 4: Build/test and commit**
 
@@ -2549,10 +3126,14 @@ Do not implement this in the current plan. After the CLI passes the manual devic
 **Steps:**
 
 - [ ] Add `OperationLog` writing to `logs\gmm-yyyyMMdd.log` with timestamp, command, device, plan summary, result.
-- [ ] Wrap WPD calls in a retry helper:
+- [ ] Wrap **reads/enumeration** in a retry helper; never blindly replay writes or deletes with unknown outcomes:
 
 ```csharp
-public static T Retry<T>(Func<T> action, int attempts)
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+public static T RetryRead<T>(Func<T> action, int attempts)
 {
     int delay = 1000;
     for (int i = 0; i < attempts; i++)
@@ -2568,11 +3149,23 @@ public static T Retry<T>(Func<T> action, int attempts)
     }
     throw new InvalidOperationException("unreachable");
 }
+
+public static bool DeleteWithReconcile(IWpdSession session, WpdEntry expected)
+{
+    try { session.DeleteObject(expected.ObjectId); }
+    catch (COMException)
+    {
+        // Outcome unknown: reconcile before any retry.
+        if (WpdLookup.Find(session, expected.Path) == null) return true;
+        session.DeleteObject(expected.ObjectId);
+    }
+    return WpdLookup.Find(session, expected.Path) == null;
+}
 ```
 
-- [ ] Use retry for `Open`, `ReadFile`, `WriteTextFile`, `DeleteObject`, enumeration.
-- [ ] Write README: purpose, build, prerequisites, safety rules, CLI examples, manual test protocol, known limitations.
-- [ ] Run `build.cmd test`; run the full manual protocol with the watch connected.
+- [ ] Use `RetryRead` for `Open`, `ReadFile`, enumeration, and property reads. Use `DeleteWithReconcile` for deletes. For writes, read back after every write; on an unknown outcome, re-enumerate and only retry if the write provably did not take effect. Report `OUTCOME_UNKNOWN` and stop otherwise.
+- [ ] Write README: purpose, build, prerequisites, safety rules, CLI examples, manual test protocol, release order, known limitations. Explicitly state: backups contain playlists only, so deleted audio is not recoverable from backups; unresolved/ambiguous references block refcount-based deletion; report duplicate counts are "suspected" until hashes are verified.
+- [ ] Run `build.cmd test`; run the full manual protocol with the watch connected in the release order from spec section 3A.7.
 - [ ] Final commit:
 
 ```bash
@@ -2584,15 +3177,19 @@ git commit -m "docs: add README and harden WPD retries"
 
 ## Verification Checklist (before claiming v1 done)
 
-- [ ] `build.cmd test` → 0 failed.
-- [ ] Offline tests cover M3U, paths, guard, refcount, duplicates, delete plans, cleanup plans.
+- [ ] `build.cmd test` → 0 failed, and the batch file returns the test exit code (not a stale `%errorlevel%`).
+- [ ] Offline tests cover M3U, paths, strict write guard, refcount, suspected/verified duplicates, delete plans, cleanup plans, and invalid `--mode`.
 - [ ] `devices` lists the Forerunner when connected and returns `WATCH_NOT_READY` when not.
-- [ ] `report` produces a JSON file; counts are plausible and match a manual comparison with Express.
-- [ ] `test-write --confirm` prints `WRITE_TEST_OK` and leaves no `_gmm_write_test.m3u8`.
+- [ ] `report` produces a JSON file; unresolved/ambiguous reference counts are explicit; 637/9 is only a historical comparison, not an acceptance target.
+- [ ] `test-write --confirm` uses a unique name, verifies parent/name/bytes, deletes and verifies absence, then issues a device+storage-bound write approval.
+- [ ] A write command without approval, with expired approval, or with approval for another device/storage is rejected before any device write.
+- [ ] A subdirectory playlist with a relative entry resolves correctly; an unresolvable/ambiguous entry sets `ReferenceResolutionComplete=false` and blocks `exclusive`, `all`, and `clean`.
 - [ ] `delete-playlist --mode playlist` on a disposable playlist removes only the `.m3u8`.
 - [ ] `delete-playlist --mode exclusive` removes only refcount-1 tracks plus the playlist.
-- [ ] `delete-playlist --mode all` refuses to empty another playlist; when it proceeds, other playlists are rewritten and verified.
-- [ ] `clean --unreferenced-duplicates --dry-run` reports only refcount-0 candidates; `--confirm` deletes them and a rescan shows they are gone.
+- [ ] `delete-playlist --mode all` rewrites to the original parent, reads back before deleting tracks, refuses to empty another playlist, and reports `FailedTracks` instead of claiming success.
+- [ ] `clean --unreferenced-duplicates --dry-run` reports only verified, refcount-0 candidates; `--confirm` deletes them and a rescan shows they are gone; duplicate-group keepers are never in the orphan list.
+- [ ] Backups use raw playlist bytes and collision-free hash names; README and confirmation state that audio deletions cannot be restored from backups.
 - [ ] Every write operation leaves `backups\<timestamp>\` with playlists, plan.json, result.json.
 - [ ] No command ever touches `Garmin\`, firmware, maps, or Express's `mediacache.db`.
+- [ ] Release order followed: build/test → real-table read-only report → stateful fake failure tests → disposable real writes → `all` last.
 - [ ] README documents that the watch may need a reconnect/reboot to refresh its media index.
