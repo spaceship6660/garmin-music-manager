@@ -177,7 +177,7 @@ Windows WPD / MTP  →  Garmin 手表存储
 - **列表**：自绘虚拟列表（无原生 ListView），行高 54；支持 hover、Ctrl/Shift 多选、键盘与滚轮。原生 ListView 的 owner-draw 在 hover/滚动时会把整行刷成白色，自绘可彻底避开该渲染问题。
 - **封面**：WPD 缩略图资源实测可用（1488×1488 JPEG），但 637 首歌分布在 451 个目录，逐目录读取会让首屏等待数分钟；按用户要求不读取封面。列表与详情使用专辑/曲目首字生成的单色占位图，不产生任何设备读取。
 - **存储条**：读取 WPD `WPD_STORAGE_CAPACITY` / `WPD_STORAGE_FREE_SPACE_IN_BYTES`，底部展示音乐（MP3 总计，crimson）/其他/可用三段；容量不可用时退化为“可用 X · 容量未知”。
-- **详情入口**：普通曲目双击或 Enter；重复组单击即打开组内曲目详情（Ctrl/Shift 单击仍执行多选）。
+- **详情入口**：全部曲目双击或 Enter；歌单、重复组与孤儿曲目单击即打开详情（Ctrl/Shift 单击仍执行多选）。
 - **时长**：`WPD_MEDIA_DURATION` 单位是毫秒，Scanner 转为 100ns ticks，否则全表显示 0:00。
 - **入口**：UI 以 `winexe` 构建，无控制台窗口；带 CLI 参数时 `AttachConsole` 到父控制台，保持命令行输出。
 - **写操作仍未开放**：当前 UI 只读；后续 Tasks 9–11 再接入写模式、审批与删除对话框。

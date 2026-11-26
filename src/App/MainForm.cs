@@ -780,7 +780,8 @@ namespace GarminMusicManager.App
                 _list.SetColumns("组内", "可省", "状态", 68, 88, 84);
             else
                 _list.SetColumns("时长", "大小", "引用", 72, 84, 64);
-            _list.ActivateOnClick = mode == ViewMode.Duplicates;
+            _list.ActivateOnClick = mode == ViewMode.Duplicates
+                || mode == ViewMode.Playlists || mode == ViewMode.Orphans;
         }
 
         private List<ListRow> BuildRows(ViewMode mode)
@@ -1104,15 +1105,15 @@ namespace GarminMusicManager.App
                 return string.Format("{0:N0} 首 · {1} · {2:N0} 个歌单",
                     _report.TrackCount, Theme.FormatBytes(_report.TotalTrackBytes), _report.PlaylistCount);
             if (mode == ViewMode.Playlists)
-                return string.Format("{0:N0} 个歌单 · {1:N0} 条引用 · {2:N0} 条缺失",
-                    _report.PlaylistCount, _report.PlaylistEntryCount, _report.DanglingEntryCount);
+                return string.Format("{0:N0} 个歌单 · {1:N0} 条引用 · 点击行查看曲目",
+                    _report.PlaylistCount, _report.PlaylistEntryCount);
             if (mode == ViewMode.Duplicates)
                 return string.Format("{0:N0} 组疑似重复 · {1:N0} 首多余 · 点击行查看组内曲目",
                     _report.Duplicates.Count, _report.DuplicateExtraCount);
             long bytes = 0;
             foreach (TrackInfo track in _report.Orphans) bytes += (long)track.Size;
-            return string.Format("{0:N0} 首未加入歌单 · 约 {1}", _report.OrphanTrackCount,
-                Theme.FormatBytes(bytes));
+            return string.Format("{0:N0} 首未加入歌单 · 约 {1} · 点击行查看详情",
+                _report.OrphanTrackCount, Theme.FormatBytes(bytes));
         }
 
         private string EmptyTitleFor(ViewMode mode)
