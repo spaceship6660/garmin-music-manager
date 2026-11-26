@@ -26,6 +26,7 @@ namespace GarminMusicManager.Cli
             if (args[0] == "test-write") return TestWrite(args);
             if (args[0] == "create-test-playlist") return CreateTestPlaylist(args);
             if (args[0] == "delete-playlist") return DeletePlaylist(args);
+            if (args[0] == "clean") return Clean(args);
             PrintUsage();
             return 2;
         }
@@ -338,6 +339,68 @@ namespace GarminMusicManager.Cli
             return 0;
         }
 
+        private static int Clean(string[] args)
+        {
+            bool confirm = Array.IndexOf(args, "--confirm") >= 0;
+            bool includeOrphans = Array.IndexOf(args, "--orphans") >= 0;
+            WpdDeviceInfo target = FindForerunner();
+            if (target == null)
+            {
+                Console.WriteLine("WATCH_NOT_READY");
+                return 3;
+            }
+            if (confirm)
+            {
+                Preflight.AcquireSingleInstance();
+                Preflight.RefuseIfExpressRunning();
+            }
+
+            using (WpdSession session = new WpdSession())
+            {
+                session.Open(target.PnpId);
+                GarminPaths paths = LoadPaths(session);
+                if (!paths.RootTrusted)
+                {
+                    Console.WriteLine("ROOT_UNTRUSTED");
+                    return 9;
+                }
+                ScanReport report = DeviceScanner.Scan(session, paths);
+                CleanupPlan plan = CleanupService.BuildPlan(report, session, includeOrphans);
+                Console.WriteLine("verifiedDupGroups=" + report.VerifiedDuplicateGroupCount
+                    + " suspectedDupGroups=" + report.SuspectedDuplicateGroupCount
+                    + " dupCandidates=" + plan.DuplicateTracks.Count
+                    + " orphans=" + plan.Orphans.Count);
+                Console.WriteLine("WARNING: cleanup deletes audio; backups contain plans only, not audio.");
+                if (!confirm)
+                {
+                    Console.WriteLine("DRY_RUN");
+                    return 0;
+                }
+
+                WriteApprovalStore.Require(target.PnpId, session.StorageObjectId);
+                string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
+                    + Guid.NewGuid().ToString("N").Substring(0, 6);
+                BackupService backup = new BackupService(Path.Combine("backups", stamp));
+                backup.WritePlan(plan);
+                try
+                {
+                    CleanupService.Execute(plan, paths, session);
+                }
+                catch (Exception ex)
+                {
+                    backup.WriteResult("CLEAN_FAILED: " + ex.Message);
+                    Console.WriteLine("CLEAN_FAILED: " + ex.Message
+                        + " backup=" + Path.GetFullPath(backup.Root));
+                    return 14;
+                }
+                backup.WriteResult("CLEANED");
+                Console.WriteLine("CLEANED dupTracks=" + plan.DuplicateTracks.Count
+                    + " orphans=" + plan.Orphans.Count
+                    + " backup=" + Path.GetFullPath(backup.Root));
+            }
+            return 0;
+        }
+
         private static string GetArg(string[] args, string name)
         {
             for (int i = 0; i < args.Length - 1; i++)
@@ -384,6 +447,7 @@ namespace GarminMusicManager.Cli
             Console.WriteLine("GarminMusicManager test-write --confirm");
             Console.WriteLine("GarminMusicManager create-test-playlist --confirm");
             Console.WriteLine("GarminMusicManager delete-playlist --name <name> --mode playlist|exclusive|all [--confirm]");
+            Console.WriteLine("GarminMusicManager clean [--orphans] [--confirm]");
         }
     }
 }
