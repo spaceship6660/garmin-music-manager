@@ -88,13 +88,22 @@ namespace GarminMusicManager.Core.Wpd
         {
             Api.IPortableDeviceValues values = GetValues(objectId,
                 WpdKeys.ObjectName, WpdKeys.ObjectOriginalFileName, WpdKeys.ObjectContentType,
-                WpdKeys.ObjectSize, WpdKeys.FunctionalObjectCategory);
+                WpdKeys.ObjectSize);
             string name = TryGetString(values, WpdKeys.ObjectName);
             string original = TryGetString(values, WpdKeys.ObjectOriginalFileName);
             string filePart = string.IsNullOrEmpty(original) ? name : original;
             string effectiveName = string.IsNullOrEmpty(name) ? filePart : name;
             Guid contentType = TryGetGuid(values, WpdKeys.ObjectContentType);
-            Guid category = TryGetGuid(values, WpdKeys.FunctionalObjectCategory);
+            Guid category = Guid.Empty;
+            if (contentType == WpdGuids.FunctionalObject)
+            {
+                try
+                {
+                    Api.IPortableDeviceValues extra = GetValues(objectId, WpdKeys.FunctionalObjectCategory);
+                    category = TryGetGuid(extra, WpdKeys.FunctionalObjectCategory);
+                }
+                catch (COMException) { }
+            }
 
             WpdEntry e = new WpdEntry();
             e.ObjectId = objectId;
