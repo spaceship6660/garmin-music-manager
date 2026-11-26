@@ -9,7 +9,7 @@ copy /y "%ROOT%lib\Interop.PortableDeviceApiLib.dll" "%ROOT%bin\" >nul || exit /
 copy /y "%ROOT%lib\Interop.PortableDeviceTypesLib.dll" "%ROOT%bin\" >nul || exit /b 1
 set "REFS=-r:%ROOT%lib\Interop.PortableDeviceApiLib.dll -r:%ROOT%lib\Interop.PortableDeviceTypesLib.dll -r:System.Windows.Forms.dll -r:System.Drawing.dll -r:System.Web.Extensions.dll -r:System.Xml.dll -r:System.Xml.Linq.dll"
 (for /r "%ROOT%src" %%f in (*.cs) do @echo "%%f") > "%ROOT%bin\sources.rsp"
-"%CSC%" -nologo -platform:x86 -target:exe -out:"%ROOT%bin\GarminMusicManager.exe" %REFS% @"%ROOT%bin\sources.rsp"
+"%CSC%" -nologo -platform:x86 -target:winexe -out:"%ROOT%bin\GarminMusicManager.exe" %REFS% @"%ROOT%bin\sources.rsp"
 if errorlevel 1 exit /b 1
 if /i "%1"=="test" goto test
 echo Built %ROOT%bin\GarminMusicManager.exe

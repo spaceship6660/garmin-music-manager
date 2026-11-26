@@ -105,6 +105,7 @@ Garmin Express 7.29.1.0 的设备侧音乐管理存在三类已确认的问题�
 - **WPD 删除结果不可信**：`IPortableDeviceContent.Delete` 返回的失败集合可能包含已成功删除的对象（实测 `reported_failed=1`，重新枚举 `exists_now=False`）。删除是否成功必须以“重新枚举目标路径不存在”为准，不能按结果集合报失败。
 - **写入属性**：只设置 `WPD_OBJECT_PARENT_ID`、`WPD_OBJECT_NAME`、`WPD_OBJECT_ORIGINAL_FILE_NAME`、`WPD_OBJECT_SIZE` 即可创建 `.m3u8`，读回字节一致；未设置内容类型也成功。
 - **全量只读扫描基线**：744 个文件夹、646 个文件（637 曲目 + 9 歌单）；9 个歌单共 361 条，按 `OriginalFileName` + 去卷前缀规则全部解析成功（0 未解析、0 歧义）。Express 缓存的 637 曲目/9 歌单是对象数快照，歌单条目已更新为 361 条，真机扫描为准。
+- **2026-11-26 实际 report**：tracks=637、playlists=9、entries=361、dangling=0、ambiguous=0、unresolved=0、orphans=282、suspectedDup=99、dupExtras=103、verifiedDup=0（report 不做哈希，clean 阶段才 SHA-256 复核）。
 - 实验期间只新建并删除了自己的 `_gmm_spike_<guid>.m3u8`，未修改任何现有音乐或歌单。
 - **可见性确认**：新建一条引用真实曲目的 m3u8，拔插后手表 UI 能看到；其对象 ct/fmt 与现有 9 条歌单完全一致。清理后最终基线恢复为 744 文件夹 / 646 文件 / 9 歌单 / 361 条 / 0 未解析。
 - **WPD 就绪滞后**：拔插后 PnP 可能显示 OK，但 `GetDevices` 仍短暂返回 0（实测清理第一次 `NO_FORERUNNER`，数秒后才 `count=1`）。工具必须轮询等待 10–15 秒再报 `WATCH_NOT_READY`，写命令不要在拔插后立即执行。
@@ -139,7 +140,7 @@ Windows WPD / MTP  →  Garmin 手表存储
 ## 5. 数据模型
 
 - `WpdEntry`：对象 ID、父 ID、名称、相对路径、是否文件夹、大小、内容类型。
-- `TrackInfo`：路径、标题、艺人、专辑、流派、大小、时长（100ns）。
+- `TrackInfo`：路径、标题、艺人、专辑、流派、大小、时长（100ns ticks；WPD 原值为毫秒，扫描时转换）。
 - `PlaylistInfo`：文件对象、名称、解析后的条目。
 - `PlaylistEntry`：原始行、规范化路径、解析到的曲目、是否断链。
 - `DuplicateGroup`：同大小+同时长的曲目组、保留者、删除候选。
@@ -168,6 +169,18 @@ Windows WPD / MTP  →  Garmin 手表存储
 
 - 只读扫描可在任意时刻执行；写操作必须先通过 `test-write`：加锁、拒绝 Express、选择设备/存储、检查剩余空间，用唯一名称在歌单根目录创建探测文件，校验父 ID/名称/字节内容，删除后重新枚举确认不存在；全部通过后签发绑定设备与存储的 `write-approval.json`（2 小时有效）。失败则禁止批量写。详见 3A.2。
 - 设备未就绪（WPD `GetDevices` 返回 0）时，所有设备命令以 `WATCH_NOT_READY` 退出，不猜测、不重试到死。
+
+## 6.4 Phase 2 UI 实装记录（2026-11-26）
+
+- **主题**：浅色“明澈 Clarity”（zinc 画布 + crimson `#C00F28`），WinForms 纯代码绘制，无第三方控件。
+- **结构**：左侧设备/资料库侧栏，顶部标题与搜索，主体列表，底部状态、存储条与选择操作。
+- **列表**：自绘虚拟列表（无原生 ListView），行高 54；支持 hover、Ctrl/Shift 多选、键盘与滚轮。原生 ListView 的 owner-draw 在 hover/滚动时会把整行刷成白色，自绘可彻底避开该渲染问题。
+- **封面**：WPD 缩略图资源实测可用（1488×1488 JPEG），但 637 首歌分布在 451 个目录，逐目录读取会让首屏等待数分钟；按用户要求不读取封面。列表与详情使用专辑/曲目首字生成的单色占位图，不产生任何设备读取。
+- **存储条**：读取 WPD `WPD_STORAGE_CAPACITY` / `WPD_STORAGE_FREE_SPACE_IN_BYTES`，底部展示音乐（MP3 总计，crimson）/其他/可用三段；容量不可用时退化为“可用 X · 容量未知”。
+- **详情入口**：普通曲目双击或 Enter；重复组单击即打开组内曲目详情（Ctrl/Shift 单击仍执行多选）。
+- **时长**：`WPD_MEDIA_DURATION` 单位是毫秒，Scanner 转为 100ns ticks，否则全表显示 0:00。
+- **入口**：UI 以 `winexe` 构建，无控制台窗口；带 CLI 参数时 `AttachConsole` 到父控制台，保持命令行输出。
+- **写操作仍未开放**：当前 UI 只读；后续 Tasks 9–11 再接入写模式、审批与删除对话框。
 
 ## 7. 测试策略
 

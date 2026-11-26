@@ -40,7 +40,7 @@
 1. Unlock the watch, connect USB, confirm MTP/transfer mode if prompted. Wait 5–15 seconds: PnP can show OK while WPD `GetDevices` still returns 0; the CLI polls up to 15 seconds before reporting `WATCH_NOT_READY`.
 2. Close Garmin Express and any Explorer window showing the watch.
 3. `bin\GarminMusicManager.exe devices` → expect `Forerunner 965` in the list.
-4. `bin\GarminMusicManager.exe report --out reports\scan.json` → expect the 2026-11-26 baseline: 744 folders, 646 files, 637 tracks, 9 playlists, 361 playlist entries, 0 unresolved/ambiguous. The Express cache's 637 tracks / 9 playlists is an object-count snapshot, not the playlist-entry count; the device scan is authoritative.
+4. `bin\GarminMusicManager.exe report --out reports\scan.json` → expect the 2026-11-26 baseline: 744 folders, 646 files, 637 tracks, 9 playlists, 361 playlist entries, 0 unresolved/ambiguous, 282 orphan tracks, 99 suspected duplicate groups / 103 extra copies, 0 verified duplicates (the report does not hash). The Express cache's 637 tracks / 9 playlists is an object-count snapshot, not the playlist-entry count; the device scan is authoritative.
 5. `bin\GarminMusicManager.exe test-write --confirm` → creates, reads back, deletes `Music\_gmm_write_test_<guid>.m3u8`. Must print `WRITE_TEST_OK` before any bulk write is allowed. The dummy entry is not a real track, so this probe may not appear in the watch UI; that is expected.
 6. Only after step 5 passes, run delete/cleanup tests with a disposable playlist. Unplug/replug the watch after writes to refresh its media/playlist UI; a WPD-created playlist with a valid track entry was confirmed visible after replug on 2026-11-26.
 
@@ -3188,6 +3188,8 @@ git commit -m "feat: add duplicate and orphan cleanup"
 ---
 
 ### Phase 2 (separate plan): WinForms UI
+
+> **2026-11-26 update:** at the user's request the read-only UI was implemented early on `task-1-4-core` (light Clarity theme, virtualized list, storage bar). See design §6.4 for the decisions, including no WPD cover reads (too slow) and duplicate-group single-click details. Write mode / delete dialogs remain for Tasks 9–11.
 
 Do not implement this in the current plan. After the CLI passes the manual device protocol, write a second plan that wraps the same Core services in WinForms. The UI must not contain new device logic; every action goes through the tested services and the same safety gates.
 
