@@ -173,14 +173,18 @@ namespace GarminMusicManager.Core.Services
                 if (parent == null || !parent.IsFolder) throw new InvalidOperationException(
                     "Playlist parent not found: " + parentPath);
 
-                try { session.DeleteObject(old.ObjectId); }
-                catch (Exception) { }
-                if (WpdLookup.Find(session, rewrite.PlaylistPath) != null)
+                if (!WpdRetry.DeleteWithReconcile(session, old.ObjectId, rewrite.PlaylistPath))
                     throw new InvalidOperationException(
                         "Playlist rewrite delete did not take effect: " + rewrite.PlaylistPath);
 
                 string name = Path.GetFileName(rewrite.PlaylistPath.Replace('/', '\\'));
-                session.WriteTextFile(parent.ObjectId, name, rewrite.NewContent);
+                try { session.WriteTextFile(parent.ObjectId, name, rewrite.NewContent); }
+                catch (Exception ex)
+                {
+                    throw new InvalidOperationException(
+                        "OUTCOME_UNKNOWN: rewrite may or may not have been written: "
+                        + rewrite.PlaylistPath, ex);
+                }
                 WpdEntry written = WpdLookup.Find(session, rewrite.PlaylistPath);
                 if (written == null || session.ReadTextFile(written.ObjectId) != rewrite.NewContent)
                     throw new InvalidOperationException(
@@ -197,9 +201,7 @@ namespace GarminMusicManager.Core.Services
                     result.FailedTracks.Add(track);
                     continue;
                 }
-                try { session.DeleteObject(track.ObjectId); }
-                catch (Exception) { result.FailedTracks.Add(track); continue; }
-                if (WpdLookup.Find(session, path) != null)
+                if (!WpdRetry.DeleteWithReconcile(session, track.ObjectId, path))
                 {
                     result.FailedTracks.Add(track);
                     continue;
@@ -212,9 +214,7 @@ namespace GarminMusicManager.Core.Services
             WpdEntry target = WpdLookup.Find(session, plan.PlaylistPath);
             if (target == null || target.ObjectId != plan.PlaylistObjectId)
                 throw new InvalidOperationException("Playlist object changed: " + plan.PlaylistPath);
-            try { session.DeleteObject(plan.PlaylistObjectId); }
-            catch (Exception) { }
-            if (WpdLookup.Find(session, plan.PlaylistPath) != null)
+            if (!WpdRetry.DeleteWithReconcile(session, plan.PlaylistObjectId, plan.PlaylistPath))
                 throw new InvalidOperationException(
                     "Playlist deletion did not take effect: " + plan.PlaylistPath);
             result.DeletedPlaylist = plan.PlaylistPath;

@@ -89,9 +89,7 @@ namespace GarminMusicManager.Core.Services
         {
             foreach (TrackInfo track in tracks)
             {
-                try { session.DeleteObject(track.ObjectId); }
-                catch (Exception) { }
-                if (WpdLookup.Find(session, track.Path) != null)
+                if (!WpdRetry.DeleteWithReconcile(session, track.ObjectId, track.Path))
                     throw new InvalidOperationException("Delete did not take effect: " + track.Path);
             }
         }

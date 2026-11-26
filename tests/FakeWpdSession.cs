@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Text;
 using GarminMusicManager.Core;
 using GarminMusicManager.Core.Wpd;
@@ -16,6 +17,7 @@ namespace GarminMusicManager.Tests
         private readonly List<WpdEntry> _entries = new List<WpdEntry>();
         private int _next = 1;
         public readonly HashSet<string> FailDeletes = new HashSet<string>();
+        public readonly HashSet<string> DeleteThenFail = new HashSet<string>();
 
         public void Open(string pnpDeviceId) { }
 
@@ -55,9 +57,12 @@ namespace GarminMusicManager.Tests
 
         public void DeleteObject(string objectId)
         {
-            if (FailDeletes.Contains(objectId)) throw new InvalidOperationException("simulated delete failure: " + objectId);
+            if (FailDeletes.Contains(objectId))
+                throw new COMException("simulated delete failure: " + objectId);
             _files.Remove(objectId);
             _entries.RemoveAll(delegate(WpdEntry e) { return e.ObjectId == objectId; });
+            if (DeleteThenFail.Contains(objectId))
+                throw new COMException("simulated delete result: " + objectId);
         }
 
         public ulong GetFreeSpace() { return 1024UL * 1024UL * 1024UL; }

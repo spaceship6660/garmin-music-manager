@@ -49,33 +49,48 @@ namespace GarminMusicManager.Core.Wpd
     {
         public static IList<WpdDeviceInfo> FindDevices()
         {
-            List<WpdDeviceInfo> result = new List<WpdDeviceInfo>();
-            IPortableDeviceManagerRaw manager = (IPortableDeviceManagerRaw)(object)new Api.PortableDeviceManagerClass();
-            uint count = 0;
-            manager.GetDevices(IntPtr.Zero, ref count);
-            if (count == 0) return result;
-            IntPtr array = Marshal.AllocCoTaskMem((int)count * IntPtr.Size);
-            try
+            return WpdRetry.RetryRead<IList<WpdDeviceInfo>>(delegate
             {
-                manager.GetDevices(array, ref count);
-                for (int i = 0; i < count; i++)
+                List<WpdDeviceInfo> result = new List<WpdDeviceInfo>();
+                IPortableDeviceManagerRaw manager = null;
+                try
                 {
-                    IntPtr p = Marshal.ReadIntPtr(array, i * IntPtr.Size);
-                    if (p == IntPtr.Zero) continue;
+                    manager = (IPortableDeviceManagerRaw)(object)new Api.PortableDeviceManagerClass();
+                    uint count = 0;
+                    manager.GetDevices(IntPtr.Zero, ref count);
+                    if (count == 0) return result;
+                    IntPtr array = Marshal.AllocCoTaskMem((int)count * IntPtr.Size);
                     try
                     {
-                        string id = Marshal.PtrToStringUni(p);
-                        WpdDeviceInfo info = new WpdDeviceInfo();
-                        info.PnpId = id;
-                        info.FriendlyName = ReadString(delegate(IntPtr buf, ref uint len) { manager.GetDeviceFriendlyName(id, buf, ref len); });
-                        info.Manufacturer = ReadString(delegate(IntPtr buf, ref uint len) { manager.GetDeviceManufacturer(id, buf, ref len); });
-                        result.Add(info);
+                        manager.GetDevices(array, ref count);
+                        for (int i = 0; i < count; i++)
+                        {
+                            IntPtr p = Marshal.ReadIntPtr(array, i * IntPtr.Size);
+                            if (p == IntPtr.Zero) continue;
+                            try
+                            {
+                                string id = Marshal.PtrToStringUni(p);
+                                WpdDeviceInfo info = new WpdDeviceInfo();
+                                info.PnpId = id;
+                                info.FriendlyName = ReadString(delegate(IntPtr buf, ref uint len) { manager.GetDeviceFriendlyName(id, buf, ref len); });
+                                info.Manufacturer = ReadString(delegate(IntPtr buf, ref uint len) { manager.GetDeviceManufacturer(id, buf, ref len); });
+                                result.Add(info);
+                            }
+                            finally { Marshal.FreeCoTaskMem(p); }
+                        }
                     }
-                    finally { Marshal.FreeCoTaskMem(p); }
+                    finally { Marshal.FreeCoTaskMem(array); }
                 }
-            }
-            finally { Marshal.FreeCoTaskMem(array); }
-            return result;
+                finally
+                {
+                    if (manager != null)
+                    {
+                        try { Marshal.ReleaseComObject(manager); }
+                        catch { }
+                    }
+                }
+                return result;
+            }, 3);
         }
 
         public static IEnumerable<string> EnumerateChildIds(Api.IPortableDeviceContent content, string parentId, int batchSize)

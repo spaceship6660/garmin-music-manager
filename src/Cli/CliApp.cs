@@ -91,6 +91,7 @@ namespace GarminMusicManager.Cli
             if (Array.IndexOf(args, "--confirm") < 0)
             {
                 Console.WriteLine("Refusing to write without --confirm");
+                OperationLog.Write("test-write", "-", "-", "REFUSED");
                 return 4;
             }
             Preflight.AcquireSingleInstance();
@@ -99,6 +100,7 @@ namespace GarminMusicManager.Cli
             if (target == null)
             {
                 Console.WriteLine("WATCH_NOT_READY");
+                OperationLog.Write("test-write", "-", "-", "WATCH_NOT_READY");
                 return 3;
             }
 
@@ -109,17 +111,20 @@ namespace GarminMusicManager.Cli
                 if (!paths.RootTrusted)
                 {
                     Console.WriteLine("ROOT_UNTRUSTED");
+                    OperationLog.Write("test-write", target.FriendlyName, "-", "ROOT_UNTRUSTED");
                     return 9;
                 }
                 WpdEntry folder = FindFolderByPath(session, paths.PlaylistRoot);
                 if (folder == null)
                 {
                     Console.WriteLine("Playlist root not found: " + paths.PlaylistRoot);
+                    OperationLog.Write("test-write", target.FriendlyName, "-", "PLAYLIST_ROOT_NOT_FOUND");
                     return 5;
                 }
                 if (session.GetFreeSpace() < 1024UL * 1024UL)
                 {
                     Console.WriteLine("NOT_ENOUGH_SPACE");
+                    OperationLog.Write("test-write", target.FriendlyName, "-", "NOT_ENOUGH_SPACE");
                     return 10;
                 }
 
@@ -132,31 +137,43 @@ namespace GarminMusicManager.Cli
                 bool deletionConfirmed = false;
                 try
                 {
-                    session.WriteTextFile(folder.ObjectId, name, text);
+                    try { session.WriteTextFile(folder.ObjectId, name, text); }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine("OUTCOME_UNKNOWN: probe write failed: " + ex.Message);
+                        OperationLog.Write("test-write", target.FriendlyName,
+                            "probe=" + name, "OUTCOME_UNKNOWN");
+                        return 15;
+                    }
                     created = FindEntryByPath(session, expectedPath);
                     if (created == null || created.ParentId != folder.ObjectId)
                     {
                         Console.WriteLine("WRITE_TEST_FAILED: created object not found in expected parent");
+                        OperationLog.Write("test-write", target.FriendlyName,
+                            "probe=" + name, "WRITE_TEST_FAILED");
                         return 6;
                     }
                     string readBack = session.ReadTextFile(created.ObjectId);
                     if (readBack != text)
                     {
                         Console.WriteLine("WRITE_TEST_FAILED: read-back mismatch");
+                        OperationLog.Write("test-write", target.FriendlyName,
+                            "probe=" + name, "WRITE_TEST_FAILED");
                         return 6;
                     }
 
                     // The WPD delete result collection is unreliable; verify by re-enumeration.
-                    try { session.DeleteObject(created.ObjectId); }
-                    catch (Exception) { }
-                    if (FindEntryByPath(session, expectedPath) != null)
+                    if (!WpdRetry.DeleteWithReconcile(session, created.ObjectId, expectedPath))
                     {
                         Console.WriteLine("WRITE_TEST_FAILED: delete did not take effect");
+                        OperationLog.Write("test-write", target.FriendlyName,
+                            "probe=" + name, "WRITE_TEST_FAILED");
                         return 11;
                     }
                     deletionConfirmed = true;
                     WriteApprovalStore.Issue(target.PnpId, session.StorageObjectId);
                     Console.WriteLine("WRITE_TEST_OK");
+                    OperationLog.Write("test-write", target.FriendlyName, "probe=" + name, "WRITE_TEST_OK");
                     return 0;
                 }
                 finally
@@ -172,14 +189,18 @@ namespace GarminMusicManager.Cli
             {
                 WpdEntry remaining = FindEntryByPath(session, expectedPath);
                 if (remaining == null) return;
-                try { session.DeleteObject(remaining.ObjectId); }
-                catch (Exception) { }
-                if (FindEntryByPath(session, expectedPath) != null)
+                if (!WpdRetry.DeleteWithReconcile(session, remaining.ObjectId, expectedPath))
+                {
                     Console.WriteLine("PROBE_CLEANUP_FAILED: " + expectedPath);
+                    OperationLog.Write("probe-cleanup", "-", "probe=" + expectedPath,
+                        "PROBE_CLEANUP_FAILED");
+                }
             }
             catch (Exception ex)
             {
                 Console.WriteLine("PROBE_CLEANUP_FAILED: " + expectedPath + " (" + ex.Message + ")");
+                OperationLog.Write("probe-cleanup", "-", "probe=" + expectedPath,
+                    "PROBE_CLEANUP_FAILED: " + ex.Message);
             }
         }
 
@@ -188,6 +209,7 @@ namespace GarminMusicManager.Cli
             if (Array.IndexOf(args, "--confirm") < 0)
             {
                 Console.WriteLine("Refusing to write without --confirm");
+                OperationLog.Write("create-test-playlist", "-", "-", "REFUSED");
                 return 4;
             }
             Preflight.AcquireSingleInstance();
@@ -196,6 +218,7 @@ namespace GarminMusicManager.Cli
             if (target == null)
             {
                 Console.WriteLine("WATCH_NOT_READY");
+                OperationLog.Write("create-test-playlist", "-", "-", "WATCH_NOT_READY");
                 return 3;
             }
 
@@ -206,33 +229,66 @@ namespace GarminMusicManager.Cli
                 if (!paths.RootTrusted)
                 {
                     Console.WriteLine("ROOT_UNTRUSTED");
+                    OperationLog.Write("create-test-playlist", target.FriendlyName, "-", "ROOT_UNTRUSTED");
                     return 9;
                 }
-                WriteApprovalStore.Require(target.PnpId, session.StorageObjectId);
+                try { WriteApprovalStore.Require(target.PnpId, session.StorageObjectId); }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("WRITE_NOT_APPROVED: " + ex.Message);
+                    OperationLog.Write("create-test-playlist", target.FriendlyName, "-", "WRITE_NOT_APPROVED");
+                    return 16;
+                }
                 WpdEntry folder = FindFolderByPath(session, paths.PlaylistRoot);
                 if (folder == null)
                 {
                     Console.WriteLine("Playlist root not found: " + paths.PlaylistRoot);
+                    OperationLog.Write("create-test-playlist", target.FriendlyName, "-", "PLAYLIST_ROOT_NOT_FOUND");
                     return 5;
                 }
                 if (session.GetFreeSpace() < 1024UL * 1024UL)
                 {
                     Console.WriteLine("NOT_ENOUGH_SPACE");
+                    OperationLog.Write("create-test-playlist", target.FriendlyName, "-", "NOT_ENOUGH_SPACE");
                     return 10;
                 }
 
                 string name = "_gmm_delete_test_" + Guid.NewGuid().ToString("N") + ".m3u8";
+                string text = "Music\\_gmm_test.mp3\r\n";
                 string expectedPath = DevicePaths.Normalize(paths.PlaylistRoot + "\\" + name);
                 paths.WriteGuard.ThrowIfNotAllowed(expectedPath);
-                session.WriteTextFile(folder.ObjectId, name, "Music\\_gmm_test.mp3\r\n");
+                try { session.WriteTextFile(folder.ObjectId, name, text); }
+                catch (Exception ex)
+                {
+                    try { CleanupProbe(session, expectedPath); }
+                    catch { }
+                    Console.WriteLine("OUTCOME_UNKNOWN: test playlist write failed: " + ex.Message);
+                    OperationLog.Write("create-test-playlist", target.FriendlyName,
+                        "playlist=" + name, "OUTCOME_UNKNOWN");
+                    return 15;
+                }
                 WpdEntry created = FindEntryByPath(session, expectedPath);
                 if (created == null || created.ParentId != folder.ObjectId)
                 {
+                    CleanupProbe(session, expectedPath);
                     Console.WriteLine("CREATE_TEST_PLAYLIST_FAILED: created object not found in expected parent");
+                    OperationLog.Write("create-test-playlist", target.FriendlyName,
+                        "playlist=" + name, "CREATE_TEST_PLAYLIST_FAILED");
+                    return 6;
+                }
+                string readBack = session.ReadTextFile(created.ObjectId);
+                if (readBack != text)
+                {
+                    WpdRetry.DeleteWithReconcile(session, created.ObjectId, expectedPath);
+                    Console.WriteLine("CREATE_TEST_PLAYLIST_FAILED: read-back mismatch");
+                    OperationLog.Write("create-test-playlist", target.FriendlyName,
+                        "playlist=" + name, "CREATE_TEST_PLAYLIST_FAILED");
                     return 6;
                 }
                 Console.WriteLine("CREATE_TEST_PLAYLIST_OK name="
                     + Path.GetFileNameWithoutExtension(name) + " path=" + expectedPath);
+                OperationLog.Write("create-test-playlist", target.FriendlyName,
+                    "playlist=" + expectedPath, "CREATE_TEST_PLAYLIST_OK");
             }
             return 0;
         }
@@ -300,23 +356,43 @@ namespace GarminMusicManager.Cli
                 PlaylistIndex index = PlaylistIndex.Build(report.Playlists);
                 DeletePlan plan = PlaylistDeleteService.BuildPlan(report, index, paths,
                     found.File.Path, mode);
-                Console.WriteLine("playlist=" + plan.PlaylistPath + " tracks=" + plan.TrackPaths.Count
-                    + " shared=" + plan.SharedTrackPaths.Count + " rewrites=" + plan.Rewrites.Count);
+                string summary = "playlist=" + plan.PlaylistPath + " mode=" + modeText
+                    + " tracks=" + plan.TrackPaths.Count
+                    + " shared=" + plan.SharedTrackPaths.Count
+                    + " rewrites=" + plan.Rewrites.Count;
+                Console.WriteLine(summary);
                 foreach (string track in plan.TrackPaths) Console.WriteLine("  delete " + track);
                 foreach (PlaylistRewrite rewrite in plan.Rewrites)
                     Console.WriteLine("  rewrite " + rewrite.PlaylistPath);
                 if (!confirm)
                 {
                     Console.WriteLine("DRY_RUN");
+                    OperationLog.Write("delete-playlist", target.FriendlyName, summary, "DRY_RUN");
                     return 0;
                 }
 
-                WriteApprovalStore.Require(target.PnpId, session.StorageObjectId);
+                try { WriteApprovalStore.Require(target.PnpId, session.StorageObjectId); }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("WRITE_NOT_APPROVED: " + ex.Message);
+                    OperationLog.Write("delete-playlist", target.FriendlyName, summary, "WRITE_NOT_APPROVED");
+                    return 16;
+                }
                 string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
                     + Guid.NewGuid().ToString("N").Substring(0, 6);
-                BackupService backup = new BackupService(Path.Combine("backups", stamp));
-                backup.BackupPlaylists(session, report.Playlists);
-                backup.WritePlan(plan);
+                BackupService backup;
+                try
+                {
+                    backup = new BackupService(Path.Combine("backups", stamp));
+                    backup.BackupPlaylists(session, report.Playlists);
+                    backup.WritePlan(plan);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("BACKUP_FAILED: " + ex.Message);
+                    OperationLog.Write("delete-playlist", target.FriendlyName, summary, "BACKUP_FAILED");
+                    return 17;
+                }
                 DeleteResult result;
                 try
                 {
@@ -327,13 +403,17 @@ namespace GarminMusicManager.Cli
                     backup.WriteResult("DELETE_FAILED: " + ex.Message);
                     Console.WriteLine("DELETE_FAILED: " + ex.Message
                         + " backup=" + Path.GetFullPath(backup.Root));
+                    OperationLog.Write("delete-playlist", target.FriendlyName, summary,
+                        "DELETE_FAILED: " + ex.Message);
                     return 14;
                 }
                 backup.WriteResult(result);
-                Console.WriteLine("DELETED playlist=" + result.DeletedPlaylist
+                string outcome = "DELETED playlist=" + result.DeletedPlaylist
                     + " tracks=" + result.DeletedTracks
                     + " failedTracks=" + result.FailedTracks.Count
-                    + " backup=" + Path.GetFullPath(backup.Root));
+                    + " backup=" + Path.GetFullPath(backup.Root);
+                Console.WriteLine(outcome);
+                OperationLog.Write("delete-playlist", target.FriendlyName, summary, outcome);
                 if (result.FailedTracks.Count > 0) return 13;
             }
             return 0;
@@ -341,12 +421,14 @@ namespace GarminMusicManager.Cli
 
         private static int Clean(string[] args)
         {
-            bool confirm = Array.IndexOf(args, "--confirm") >= 0;
+            bool dryRun = Array.IndexOf(args, "--dry-run") >= 0;
+            bool confirm = Array.IndexOf(args, "--confirm") >= 0 && !dryRun;
             bool includeOrphans = Array.IndexOf(args, "--orphans") >= 0;
             WpdDeviceInfo target = FindForerunner();
             if (target == null)
             {
                 Console.WriteLine("WATCH_NOT_READY");
+                OperationLog.Write("clean", "-", "-", "WATCH_NOT_READY");
                 return 3;
             }
             if (confirm)
@@ -362,26 +444,46 @@ namespace GarminMusicManager.Cli
                 if (!paths.RootTrusted)
                 {
                     Console.WriteLine("ROOT_UNTRUSTED");
+                    OperationLog.Write("clean", target.FriendlyName, "-", "ROOT_UNTRUSTED");
                     return 9;
                 }
                 ScanReport report = DeviceScanner.Scan(session, paths);
                 CleanupPlan plan = CleanupService.BuildPlan(report, session, includeOrphans);
-                Console.WriteLine("verifiedDupGroups=" + report.VerifiedDuplicateGroupCount
+                string summary = "verifiedDupGroups=" + report.VerifiedDuplicateGroupCount
                     + " suspectedDupGroups=" + report.SuspectedDuplicateGroupCount
                     + " dupCandidates=" + plan.DuplicateTracks.Count
-                    + " orphans=" + plan.Orphans.Count);
+                    + " orphans=" + plan.Orphans.Count;
+                Console.WriteLine(summary);
                 Console.WriteLine("WARNING: cleanup deletes audio; backups contain plans only, not audio.");
                 if (!confirm)
                 {
                     Console.WriteLine("DRY_RUN");
+                    OperationLog.Write("clean", target.FriendlyName, summary, "DRY_RUN");
                     return 0;
                 }
 
-                WriteApprovalStore.Require(target.PnpId, session.StorageObjectId);
+                try { WriteApprovalStore.Require(target.PnpId, session.StorageObjectId); }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("WRITE_NOT_APPROVED: " + ex.Message);
+                    OperationLog.Write("clean", target.FriendlyName, summary, "WRITE_NOT_APPROVED");
+                    return 16;
+                }
                 string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
                     + Guid.NewGuid().ToString("N").Substring(0, 6);
-                BackupService backup = new BackupService(Path.Combine("backups", stamp));
-                backup.WritePlan(plan);
+                BackupService backup;
+                try
+                {
+                    backup = new BackupService(Path.Combine("backups", stamp));
+                    backup.BackupPlaylists(session, report.Playlists);
+                    backup.WritePlan(plan);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("BACKUP_FAILED: " + ex.Message);
+                    OperationLog.Write("clean", target.FriendlyName, summary, "BACKUP_FAILED");
+                    return 17;
+                }
                 try
                 {
                     CleanupService.Execute(plan, paths, session);
@@ -391,12 +493,16 @@ namespace GarminMusicManager.Cli
                     backup.WriteResult("CLEAN_FAILED: " + ex.Message);
                     Console.WriteLine("CLEAN_FAILED: " + ex.Message
                         + " backup=" + Path.GetFullPath(backup.Root));
+                    OperationLog.Write("clean", target.FriendlyName, summary,
+                        "CLEAN_FAILED: " + ex.Message);
                     return 14;
                 }
                 backup.WriteResult("CLEANED");
-                Console.WriteLine("CLEANED dupTracks=" + plan.DuplicateTracks.Count
+                string outcome = "CLEANED dupTracks=" + plan.DuplicateTracks.Count
                     + " orphans=" + plan.Orphans.Count
-                    + " backup=" + Path.GetFullPath(backup.Root));
+                    + " backup=" + Path.GetFullPath(backup.Root);
+                Console.WriteLine(outcome);
+                OperationLog.Write("clean", target.FriendlyName, summary, outcome);
             }
             return 0;
         }

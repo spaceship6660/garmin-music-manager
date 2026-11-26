@@ -110,6 +110,7 @@ Garmin Express 7.29.1.0 的设备侧音乐管理存在三类已确认的问题�
 - **可见性确认**：新建一条引用真实曲目的 m3u8，拔插后手表 UI 能看到；其对象 ct/fmt 与现有 9 条歌单完全一致。清理后最终基线恢复为 744 文件夹 / 646 文件 / 9 歌单 / 361 条 / 0 未解析。
 - **写路径与临时歌单删除（2026-11-26）**：`test-write --confirm` 返回 `WRITE_TEST_OK`，签发绑定 PnP/存储的 2 小时 approval；随后创建 `_gmm_delete_test_<guid>.m3u8`，`delete-playlist --mode playlist --confirm` 成功并留下 10 个歌单原始字节的备份。删除后 report 恢复 637/9/361/0；未改动任何已有音乐或歌单。`exclusive`/`all` 只由 FakeWpdSession 单元测试覆盖，尚未在真表执行。
 - **重复/孤儿清理（2026-11-26）**：`CleanupService`、`clean` CLI 与 5 个离线用例完成（哈希不匹配不删、keeper 不当孤儿、陈旧对象预检、部分失败拒绝）。按用户约束**未在真表执行** `clean --confirm`；任何删除现有音频的操作都必须另行获得明确授权。
+- **Task 12 加固与验证（2026-11-26）**：WPD 读操作（Open/枚举/属性/文件）对 `ERROR_BUSY`/`ERROR_GEN_FAILURE`/`ERROR_NOT_READY` 做退避重试；删除统一用“删除 → 重枚举 → 仅在仍存在时重试一次”；写命令记录到 `logs\gmm-yyyyMMdd.log`。43 个离线测试通过。真机复验：`test-write` OK、临时歌单 playlist-only 删除 OK、基线 637/9/361 不变；缺失/错绑/过期 approval 均以退出码 16 拒绝且未写入；`clean --unreferenced-duplicates --dry-run` 只读得到 98 组确认 / 1 组疑似 / 102 个候选。`exclusive`/`all`/`clean --confirm` 仍未在真表执行。
 - **WPD 就绪滞后**：拔插后 PnP 可能显示 OK，但 `GetDevices` 仍短暂返回 0（实测清理第一次 `NO_FORERUNNER`，数秒后才 `count=1`）。工具必须轮询等待 10–15 秒再报 `WATCH_NOT_READY`，写命令不要在拔插后立即执行。
 - **WMP 上传结论**：全盘扫描 844 文件夹/1267 文件，音频只有 637 MP3 + 9 m3u8，`Music` 外 0 音频；`GarminDevice.xml` 支持扩展名不含 WMA。WMP 的“同步到 965”要么写成 WMA 等不支持格式，要么没有真正落盘；本工具只写 MP3/M4A/AAC/WAV 与 M3U8 到 `Music`。
 

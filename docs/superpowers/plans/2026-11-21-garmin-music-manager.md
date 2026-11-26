@@ -3259,6 +3259,8 @@ git add -A
 git commit -m "docs: add README and harden WPD retries"
 ```
 
+> **2026-11-26 status:** hardening, operation logging and README are implemented; 43 offline tests pass. Real device re-validation: test-write OK, disposable playlist-only delete OK, approval missing/wrong/expired rejected (exit 16), clean dry-run (98 verified / 1 suspected / 102 candidates) with no deletions. Per the user's no-existing-music constraint, `exclusive`/`all` and `clean --confirm` were **not** executed on the watch; they remain unit-tested only.
+
 ---
 
 ## Verification Checklist (before claiming v1 done)

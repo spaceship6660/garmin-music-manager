@@ -29,6 +29,16 @@ namespace GarminMusicManager.Core.Wpd
 
         public void Open(string pnpDeviceId)
         {
+            WpdRetry.RetryRead<bool>(delegate
+            {
+                CloseDevice();
+                OpenOnce(pnpDeviceId);
+                return true;
+            }, 3);
+        }
+
+        private void OpenOnce(string pnpDeviceId)
+        {
             _device = new Api.PortableDeviceClass();
             Api.IPortableDeviceValues clientInfo =
                 (Api.IPortableDeviceValues)(object)new Types.PortableDeviceValuesClass();
@@ -38,6 +48,21 @@ namespace GarminMusicManager.Core.Wpd
             _content.Transfer(out _resources);
             _deviceName = pnpDeviceId;
             SelectStorage();
+        }
+
+        private void CloseDevice()
+        {
+            if (_device != null)
+            {
+                try { _device.Close(); }
+                catch { }
+                try { Marshal.ReleaseComObject(_device); }
+                catch { }
+                _device = null;
+            }
+            _content = null;
+            _properties = null;
+            _resources = null;
         }
 
         private void SelectStorage()
@@ -63,6 +88,14 @@ namespace GarminMusicManager.Core.Wpd
         }
 
         public IList<WpdEntry> EnumerateAll()
+        {
+            return WpdRetry.RetryRead<IList<WpdEntry>>(delegate
+            {
+                return EnumerateAllCore();
+            }, 3);
+        }
+
+        private IList<WpdEntry> EnumerateAllCore()
         {
             List<WpdEntry> all = new List<WpdEntry>();
             WpdEntry root = ReadEntry(StorageObjectId, new WpdEntry());
@@ -144,16 +177,19 @@ namespace GarminMusicManager.Core.Wpd
 
         private Api.IPortableDeviceValues GetValues(string objectId, params Api._tagpropertykey[] keys)
         {
-            Api.IPortableDeviceKeyCollection keyCollection =
-                (Api.IPortableDeviceKeyCollection)(object)new Types.PortableDeviceKeyCollectionClass();
-            foreach (Api._tagpropertykey key in keys)
+            return WpdRetry.RetryRead<Api.IPortableDeviceValues>(delegate
             {
-                Api._tagpropertykey copy = key;
-                keyCollection.Add(ref copy);
-            }
-            Api.IPortableDeviceValues values;
-            _properties.GetValues(objectId, keyCollection, out values);
-            return values;
+                Api.IPortableDeviceKeyCollection keyCollection =
+                    (Api.IPortableDeviceKeyCollection)(object)new Types.PortableDeviceKeyCollectionClass();
+                foreach (Api._tagpropertykey key in keys)
+                {
+                    Api._tagpropertykey copy = key;
+                    keyCollection.Add(ref copy);
+                }
+                Api.IPortableDeviceValues values;
+                _properties.GetValues(objectId, keyCollection, out values);
+                return values;
+            }, 3);
         }
 
         private static string TryGetString(Api.IPortableDeviceValues values, Api._tagpropertykey key)
@@ -194,13 +230,17 @@ namespace GarminMusicManager.Core.Wpd
 
         private WpdEntry FindChildByName(string parentId, string name)
         {
-            foreach (string id in WpdRawInterop.EnumerateChildIds(_content, parentId, 16))
+            return WpdRetry.RetryRead<WpdEntry>(delegate
             {
-                WpdEntry e = ReadEntry(id, new WpdEntry());
-                if (string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(e.OriginalFileName, name, StringComparison.OrdinalIgnoreCase)) return e;
-            }
-            return null;
+                foreach (string id in WpdRawInterop.EnumerateChildIds(_content, parentId, 16))
+                {
+                    WpdEntry e = ReadEntry(id, new WpdEntry());
+                    if (string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(e.OriginalFileName, name, StringComparison.OrdinalIgnoreCase))
+                        return e;
+                }
+                return null;
+            }, 3);
         }
 
         public byte[] ReadFile(string objectId)
@@ -210,31 +250,34 @@ namespace GarminMusicManager.Core.Wpd
 
         private byte[] ReadResource(string objectId, Api._tagpropertykey resourceKey)
         {
-            Api._tagpropertykey key = resourceKey;
-            uint bufferSize = 0;
-            Api.IStream apiStream;
-            _resources.GetStream(objectId, ref key, 0, ref bufferSize, out apiStream);
-            System.Runtime.InteropServices.ComTypes.IStream stream =
-                (System.Runtime.InteropServices.ComTypes.IStream)apiStream;
-            try
+            return WpdRetry.RetryRead<byte[]>(delegate
             {
-                MemoryStream memory = new MemoryStream();
-                byte[] buffer = new byte[bufferSize == 0 ? 65536 : bufferSize];
-                IntPtr readPtr = Marshal.AllocCoTaskMem(4);
+                Api._tagpropertykey key = resourceKey;
+                uint bufferSize = 0;
+                Api.IStream apiStream;
+                _resources.GetStream(objectId, ref key, 0, ref bufferSize, out apiStream);
+                System.Runtime.InteropServices.ComTypes.IStream stream =
+                    (System.Runtime.InteropServices.ComTypes.IStream)apiStream;
                 try
                 {
-                    while (true)
+                    MemoryStream memory = new MemoryStream();
+                    byte[] buffer = new byte[bufferSize == 0 ? 65536 : bufferSize];
+                    IntPtr readPtr = Marshal.AllocCoTaskMem(4);
+                    try
                     {
-                        stream.Read(buffer, buffer.Length, readPtr);
-                        int read = Marshal.ReadInt32(readPtr);
-                        if (read <= 0) break;
-                        memory.Write(buffer, 0, read);
+                        while (true)
+                        {
+                            stream.Read(buffer, buffer.Length, readPtr);
+                            int read = Marshal.ReadInt32(readPtr);
+                            if (read <= 0) break;
+                            memory.Write(buffer, 0, read);
+                        }
                     }
+                    finally { Marshal.FreeCoTaskMem(readPtr); }
+                    return memory.ToArray();
                 }
-                finally { Marshal.FreeCoTaskMem(readPtr); }
-                return memory.ToArray();
-            }
-            finally { Marshal.ReleaseComObject(apiStream); }
+                finally { Marshal.ReleaseComObject(apiStream); }
+            }, 3);
         }
 
         public string ReadTextFile(string objectId)
@@ -323,13 +366,7 @@ namespace GarminMusicManager.Core.Wpd
 
         public void Dispose()
         {
-            if (_device != null)
-            {
-                try { _device.Close(); }
-                catch { }
-                Marshal.ReleaseComObject(_device);
-                _device = null;
-            }
+            CloseDevice();
         }
     }
 }
