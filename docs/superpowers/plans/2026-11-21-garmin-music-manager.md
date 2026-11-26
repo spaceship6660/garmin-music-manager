@@ -14,7 +14,7 @@
 
 **Review corrections (2026-11-21):** A P0 review found unsafe fallthroughs and unverified execution paths. The strict rules in the spec section 3A.1–3A.7 are authoritative. The snippets below incorporate these fixes: strict `--mode` parsing, write approval, strict write paths and stale-object rejection, unresolved-reference blocking, all-mode read-back and per-item results, collision-free raw backups, verified-only duplicate deletion, and read-only retry semantics.
 
-**Real-device findings (2026-11-26, Forerunner 965):** A read-only + single-file write spike succeeded. It found: (1) playlist `WPD_OBJECT_NAME` omits the extension; use `WPD_OBJECT_ORIGINAL_FILE_NAME` for paths/extensions/titles; (2) real playlist lines are `0:/MUSIC/Artist/Album/xxx.MP3`; strip the `^\d+:` volume prefix and match case-insensitively; (3) `IPortableDeviceContent.Delete` can report a failed object while the object is actually gone; verify by re-enumeration, not by the result collection; (4) creating an `.m3u8` with only parent/name/original-name/size works and reads back byte-equal. A full read-only scan found 744 folders, 646 files (637 tracks + 9 playlists), and 9 playlists with 361 entries; all 361 resolved with 0 unresolved/ambiguous. The test file was deleted; no existing data was modified.
+**Real-device findings (2026-11-26, Forerunner 965):** A read-only + single-file write spike succeeded. It found: (1) playlist `WPD_OBJECT_NAME` omits the extension; use `WPD_OBJECT_ORIGINAL_FILE_NAME` for paths/extensions/titles; (2) real playlist lines are `0:/MUSIC/Artist/Album/xxx.MP3`; strip the `^\d+:` volume prefix and match case-insensitively; (3) `IPortableDeviceContent.Delete` can report a failed object while the object is actually gone; verify by re-enumeration, not by the result collection; (4) creating an `.m3u8` with only parent/name/original-name/size works and reads back byte-equal. A full read-only scan found 744 folders, 646 files (637 tracks + 9 playlists), and 9 playlists with 361 entries; all 361 resolved with 0 unresolved/ambiguous. A WPD-created playlist with a valid track entry became visible in the watch UI after unplug/replug, with the same content type and object format as the existing playlists. After cleanup the baseline was restored (744/646/9/361/0). WPD readiness can lag several seconds after replug (PnP OK but `GetDevices=0`); poll 10–15 seconds. WMP sync left no extra audio on the device and the supported extension list excludes WMA; write MP3/M4A/AAC/WAV and M3U8 into `Music`.
 
 ## Global Constraints
 
@@ -37,12 +37,12 @@
 
 ## Manual Device Protocol (used by gated tasks)
 
-1. Unlock the watch, connect USB, confirm MTP/transfer mode if prompted.
+1. Unlock the watch, connect USB, confirm MTP/transfer mode if prompted. Wait 5–15 seconds: PnP can show OK while WPD `GetDevices` still returns 0; the CLI polls up to 15 seconds before reporting `WATCH_NOT_READY`.
 2. Close Garmin Express and any Explorer window showing the watch.
 3. `bin\GarminMusicManager.exe devices` → expect `Forerunner 965` in the list.
 4. `bin\GarminMusicManager.exe report --out reports\scan.json` → expect the 2026-11-26 baseline: 744 folders, 646 files, 637 tracks, 9 playlists, 361 playlist entries, 0 unresolved/ambiguous. The Express cache's 637 tracks / 9 playlists is an object-count snapshot, not the playlist-entry count; the device scan is authoritative.
-5. `bin\GarminMusicManager.exe test-write --confirm` → creates, reads back, deletes `Music\_gmm_write_test.m3u8`. Must print `WRITE_TEST_OK` before any bulk write is allowed.
-6. Only after step 5 passes, run delete/cleanup tests with a disposable playlist.
+5. `bin\GarminMusicManager.exe test-write --confirm` → creates, reads back, deletes `Music\_gmm_write_test_<guid>.m3u8`. Must print `WRITE_TEST_OK` before any bulk write is allowed. The dummy entry is not a real track, so this probe may not appear in the watch UI; that is expected.
+6. Only after step 5 passes, run delete/cleanup tests with a disposable playlist. Unplug/replug the watch after writes to refresh its media/playlist UI; a WPD-created playlist with a valid track entry was confirmed visible after replug on 2026-11-26.
 
 If any device step fails, record the command, the error code/message, and the watch state; stop. Do not retry destructive actions blindly.
 
@@ -2427,11 +2427,18 @@ private static WpdEntry FindFolderByPath(IWpdSession session, string path)
 
 private static WpdDeviceInfo FindForerunner()
 {
-    foreach (WpdDeviceInfo d in WpdSessionFactory.FindDevices())
-        if (d.FriendlyName.IndexOf("Forerunner", StringComparison.OrdinalIgnoreCase) >= 0) return d;
+    DateTime deadline = DateTime.UtcNow.AddSeconds(15);
+    while (DateTime.UtcNow < deadline)
+    {
+        foreach (WpdDeviceInfo d in WpdSessionFactory.FindDevices())
+            if (d.FriendlyName.IndexOf("Forerunner", StringComparison.OrdinalIgnoreCase) >= 0) return d;
+        System.Threading.Thread.Sleep(500);
+    }
     return null;
 }
 ```
+
+`GetDevices` can return 0 for several seconds after a replug even when PnP shows OK; poll before reporting `WATCH_NOT_READY`.
 
 Add helpers `FindForerunner()` (same as `Report`) and `FindFolderByPath(session, path)` in `CliApp`.
 
@@ -3254,7 +3261,8 @@ git commit -m "docs: add README and harden WPD retries"
 
 - [ ] `build.cmd test` → 0 failed, and the batch file returns the test exit code (not a stale `%errorlevel%`).
 - [ ] Offline tests cover M3U, paths, strict write guard, refcount, suspected/verified duplicates, delete plans, cleanup plans, and invalid `--mode`.
-- [ ] `devices` lists the Forerunner when connected and returns `WATCH_NOT_READY` when not.
+- [ ] `devices` lists the Forerunner when connected and returns `WATCH_NOT_READY` when not; it polls WPD for up to 15 seconds after a replug (PnP OK is not enough).
+- [ ] A WPD-created playlist with a valid track entry is visible in the watch UI after unplug/replug, with the same content type/format as existing playlists; the dummy `test-write` probe may not be visible.
 - [ ] `report` produces a JSON file; unresolved/ambiguous reference counts are explicit; the 2026-11-26 baseline is 744 folders, 646 files, 637 tracks, 9 playlists, 361 entries, 0 unresolved/ambiguous. The 637/9 Express cache is only an object-count comparison.
 - [ ] `test-write --confirm` uses a unique name, verifies parent/name/bytes, deletes and verifies absence by re-enumeration (the WPD delete result collection is not treated as truth), then issues a device+storage-bound write approval.
 - [ ] A write command without approval, with expired approval, or with approval for another device/storage is rejected before any device write.
