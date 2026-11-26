@@ -97,6 +97,16 @@ Garmin Express 7.29.1.0 的设备侧音乐管理存在三类已确认的问题�
 3. 有状态 Fake 覆盖：非法 `--mode`、对象变化、写后断连、部分失败、重写变空。
 4. 真表：`test-write` → `create-test-playlist` → `delete-playlist --mode playlist` → `exclusive` → `clean` 未引用重复 → `all` 最后。
 
+### 3A.8 真机实验结论（2026-11-26，Forerunner 965）
+
+- 标准 WPD 可用：设备发现、打开、枚举、读取 `GarminDevice.xml`、创建 `/Music/_gmm_spike_<guid>.m3u8`、读回、删除全部成功；实验只新建并删除了自己的测试文件，未改动任何现有音乐/歌单。
+- **对象名与文件名不同**：歌单的 `WPD_OBJECT_NAME` 是显示名（如 `洛天依`，无扩展名），`WPD_OBJECT_ORIGINAL_FILE_NAME` 才是 `洛天依.m3u8`。扩展名判断、路径构建、歌单标题必须用原始文件名；显示名只用于 UI。
+- **真实歌单行格式**：`0:/MUSIC/Artist/Album/xxx.MP3`（卷前缀 `0:`、正斜杠、大写扩展名）。解析时必须去掉 `^[0-9]+:` 卷前缀，再做大小写不敏感匹配；不能假设是 `Music\...`。
+- **WPD 删除结果不可信**：`IPortableDeviceContent.Delete` 返回的失败集合可能包含已成功删除的对象（实测 `reported_failed=1`，重新枚举 `exists_now=False`）。删除是否成功必须以“重新枚举目标路径不存在”为准，不能按结果集合报失败。
+- **写入属性**：只设置 `WPD_OBJECT_PARENT_ID`、`WPD_OBJECT_NAME`、`WPD_OBJECT_ORIGINAL_FILE_NAME`、`WPD_OBJECT_SIZE` 即可创建 `.m3u8`，读回字节一致；未设置内容类型也成功。
+- **全量只读扫描基线**：744 个文件夹、646 个文件（637 曲目 + 9 歌单）；9 个歌单共 361 条，按 `OriginalFileName` + 去卷前缀规则全部解析成功（0 未解析、0 歧义）。Express 缓存的 637 曲目/9 歌单是对象数快照，歌单条目已更新为 361 条，真机扫描为准。
+- 实验期间只新建并删除了自己的 `_gmm_spike_<guid>.m3u8`，未修改任何现有音乐或歌单。
+
 ## 4. 技术架构
 
 ```

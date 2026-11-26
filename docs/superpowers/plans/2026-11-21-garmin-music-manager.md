@@ -14,6 +14,8 @@
 
 **Review corrections (2026-11-21):** A P0 review found unsafe fallthroughs and unverified execution paths. The strict rules in the spec section 3A.1–3A.7 are authoritative. The snippets below incorporate these fixes: strict `--mode` parsing, write approval, strict write paths and stale-object rejection, unresolved-reference blocking, all-mode read-back and per-item results, collision-free raw backups, verified-only duplicate deletion, and read-only retry semantics.
 
+**Real-device findings (2026-11-26, Forerunner 965):** A read-only + single-file write spike succeeded. It found: (1) playlist `WPD_OBJECT_NAME` omits the extension; use `WPD_OBJECT_ORIGINAL_FILE_NAME` for paths/extensions/titles; (2) real playlist lines are `0:/MUSIC/Artist/Album/xxx.MP3`; strip the `^\d+:` volume prefix and match case-insensitively; (3) `IPortableDeviceContent.Delete` can report a failed object while the object is actually gone; verify by re-enumeration, not by the result collection; (4) creating an `.m3u8` with only parent/name/original-name/size works and reads back byte-equal. A full read-only scan found 744 folders, 646 files (637 tracks + 9 playlists), and 9 playlists with 361 entries; all 361 resolved with 0 unresolved/ambiguous. The test file was deleted; no existing data was modified.
+
 ## Global Constraints
 
 - Windows 10 x64; **build and run x86** (`-platform:x86`). The Microsoft WPD interop assemblies shipped with Garmin Express are 32-bit; loading them in an x64 process throws `BadImageFormatException` (verified).
@@ -38,7 +40,7 @@
 1. Unlock the watch, connect USB, confirm MTP/transfer mode if prompted.
 2. Close Garmin Express and any Explorer window showing the watch.
 3. `bin\GarminMusicManager.exe devices` → expect `Forerunner 965` in the list.
-4. `bin\GarminMusicManager.exe report --out reports\scan.json` → expect a summary and a JSON file. Compare with Express cache as of 2026-11-20: 637 tracks, 9 playlists; your numbers may differ.
+4. `bin\GarminMusicManager.exe report --out reports\scan.json` → expect the 2026-11-26 baseline: 744 folders, 646 files, 637 tracks, 9 playlists, 361 playlist entries, 0 unresolved/ambiguous. The Express cache's 637 tracks / 9 playlists is an object-count snapshot, not the playlist-entry count; the device scan is authoritative.
 5. `bin\GarminMusicManager.exe test-write --confirm` → creates, reads back, deletes `Music\_gmm_write_test.m3u8`. Must print `WRITE_TEST_OK` before any bulk write is allowed.
 6. Only after step 5 passes, run delete/cleanup tests with a disposable playlist.
 
@@ -191,13 +193,14 @@ namespace GarminMusicManager.Core
         public string ObjectId { get; set; }
         public string ParentId { get; set; }
         public string Name { get; set; }
+        public string OriginalFileName { get; set; }
         public string Path { get; set; }
         public bool IsFolder { get; set; }
         public bool IsStorage { get; set; }
         public ulong Size { get; set; }
         public ulong DurationTicks { get; set; }
         public string ContentType { get; set; }
-        public WpdEntry() { ObjectId = ""; ParentId = ""; Name = ""; Path = ""; ContentType = ""; }
+        public WpdEntry() { ObjectId = ""; ParentId = ""; Name = ""; OriginalFileName = ""; Path = ""; ContentType = ""; }
     }
 
     public sealed class TrackInfo
@@ -511,6 +514,13 @@ namespace GarminMusicManager.Tests
         }
 
         [Test]
+        public static void ParseStripsVolumePrefix()
+        {
+            IList<PlaylistEntry> entries = M3uCodec.Parse("0:/MUSIC/A/x.MP3\r\n", "Music");
+            Check.Equal("MUSIC\\A\\x.MP3", entries[0].Path, "volume prefix");
+        }
+
+        [Test]
         public static void ParseResolvesBareFileNameToPlaylistFolder()
         {
             IList<PlaylistEntry> entries = M3uCodec.Parse("c.mp3\r\n", "Music");
@@ -548,6 +558,13 @@ namespace GarminMusicManager.Core
             string s = raw.Trim().Trim('"');
             if (s.Length == 0) return string.Empty;
             s = s.Replace('/', '\\');
+            int colon = s.IndexOf(':');
+            if (colon > 0 && colon <= 3)
+            {
+                bool digitsOnly = true;
+                for (int i = 0; i < colon; i++) if (!char.IsDigit(s[i])) { digitsOnly = false; break; }
+                if (digitsOnly) s = s.Substring(colon + 1);
+            }
             if (s.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
             {
                 Uri uri;
@@ -1016,7 +1033,11 @@ namespace GarminMusicManager.Tests
 
         public void Open(string pnpDeviceId) { }
         public IList<WpdEntry> EnumerateAll() { return _entries; }
-        public void AddEntry(WpdEntry e) { _entries.Add(e); }
+        public void AddEntry(WpdEntry e)
+        {
+            if (string.IsNullOrEmpty(e.OriginalFileName)) e.OriginalFileName = e.Name;
+            _entries.Add(e);
+        }
         public void AddFile(string objectId, byte[] data) { _files[objectId] = data; }
         public byte[] ReadFile(string objectId) { return _files[objectId]; }
         public string ReadTextFile(string objectId) { return Encoding.UTF8.GetString(_files[objectId]); }
@@ -1031,6 +1052,7 @@ namespace GarminMusicManager.Tests
             _files[id] = data;
             WpdEntry entry = new WpdEntry();
             entry.ObjectId = id; entry.ParentId = parentObjectId; entry.Name = name;
+            entry.OriginalFileName = name;
             entry.Path = parent.Path.Length == 0 ? name : parent.Path + "\\" + name;
             entry.Size = (ulong)data.Length;
             _entries.Add(entry);
@@ -1182,6 +1204,20 @@ namespace GarminMusicManager.Core.Wpd
         void Cancel();
     }
 
+    [ComImport]
+    [Guid("89B2E422-4F1B-4316-BCEF-A44AFEA83EB3")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IPortableDevicePropVariantCollectionRaw
+    {
+        void GetCount(ref uint pcElems);
+        void GetAt(uint dwIndex, IntPtr pValue);
+        void Add(IntPtr pValue);
+        void GetType(out ushort pvt);
+        void ChangeType(ushort vt);
+        void Clear();
+        void RemoveAt(uint dwIndex);
+    }
+
     internal static class WpdRawInterop
     {
         public static IList<WpdDeviceInfo> FindDevices()
@@ -1245,12 +1281,6 @@ namespace GarminMusicManager.Core.Wpd
                 Marshal.ReleaseComObject(enumApi);
             }
         }
-
-        [DllImport("propsys.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
-        internal static extern void InitPropVariantFromString(string psz, out Api.tag_inner_PROPVARIANT ppropvar);
-
-        [DllImport("propsys.dll", PreserveSig = false)]
-        internal static extern void PropVariantClear(ref Api.tag_inner_PROPVARIANT pvar);
 
         private static string ReadString(StringCall call)
         {
@@ -1503,14 +1533,17 @@ namespace GarminMusicManager.Core.Wpd
                 WpdKeys.ObjectName, WpdKeys.ObjectOriginalFileName, WpdKeys.ObjectContentType,
                 WpdKeys.ObjectSize, WpdKeys.FunctionalObjectCategory);
             string name = TryGetString(values, WpdKeys.ObjectName);
-            if (string.IsNullOrEmpty(name)) name = TryGetString(values, WpdKeys.ObjectOriginalFileName);
+            string original = TryGetString(values, WpdKeys.ObjectOriginalFileName);
+            string filePart = string.IsNullOrEmpty(original) ? name : original;
+            string effectiveName = string.IsNullOrEmpty(name) ? filePart : name;
             Guid contentType = TryGetGuid(values, WpdKeys.ObjectContentType);
             Guid category = TryGetGuid(values, WpdKeys.FunctionalObjectCategory);
             WpdEntry e = new WpdEntry();
             e.ObjectId = objectId;
             e.ParentId = parent.ObjectId;
-            e.Name = name ?? "";
-            e.Path = parent.Path.Length == 0 ? e.Name : parent.Path + "\\" + e.Name;
+            e.Name = effectiveName ?? "";
+            e.OriginalFileName = original ?? "";
+            e.Path = parent.Path.Length == 0 ? (filePart ?? "") : parent.Path + "\\" + (filePart ?? "");
             e.ContentType = contentType.ToString();
             e.Size = TryGetULong(values, WpdKeys.ObjectSize);
             e.IsFolder = contentType == WpdGuids.Folder
@@ -1571,7 +1604,8 @@ namespace GarminMusicManager.Core.Wpd
             foreach (string id in WpdRawInterop.EnumerateChildIds(_content, parentId, 16))
             {
                 WpdEntry e = ReadEntry(id, new WpdEntry());
-                if (string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)) return e;
+                if (string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(e.OriginalFileName, name, StringComparison.OrdinalIgnoreCase)) return e;
             }
             return null;
         }
@@ -1638,23 +1672,29 @@ namespace GarminMusicManager.Core.Wpd
 
         public void DeleteObject(string objectId)
         {
-            Api.IPortableDevicePropVariantCollection collection =
-                (Api.IPortableDevicePropVariantCollection)(object)new Types.PortableDevicePropVariantCollectionClass();
-            Api.tag_inner_PROPVARIANT variant;
-            WpdRawInterop.InitPropVariantFromString(objectId, out variant);
+            IPortableDevicePropVariantCollectionRaw collection =
+                (IPortableDevicePropVariantCollectionRaw)(object)new Types.PortableDevicePropVariantCollectionClass();
+            IntPtr str = Marshal.StringToCoTaskMemUni(objectId);
+            int size = Marshal.SizeOf(typeof(Api.tag_inner_PROPVARIANT));
+            IntPtr buf = Marshal.AllocCoTaskMem(size);
             try
             {
-                collection.Add(ref variant);
+                for (int i = 0; i < size; i++) Marshal.WriteByte(buf, i, 0);
+                Marshal.WriteInt16(buf, 0, 31); // VT_LPWSTR
+                Marshal.WriteIntPtr(buf, 8, str);
+                collection.Add(buf);
+                Api.IPortableDevicePropVariantCollection apiCollection =
+                    (Api.IPortableDevicePropVariantCollection)(object)collection;
+                Api.IPortableDevicePropVariantCollection results = null;
+                _content.Delete(0, apiCollection, ref results);
             }
-            finally { WpdRawInterop.PropVariantClear(ref variant); }
-            Api.IPortableDevicePropVariantCollection results = null;
-            _content.Delete(0, collection, ref results);
-            if (results != null)
+            finally
             {
-                uint failed = 0;
-                results.GetCount(ref failed);
-                if (failed > 0) throw new InvalidOperationException("WPD delete failed for " + objectId);
+                Marshal.FreeCoTaskMem(buf);
+                Marshal.FreeCoTaskMem(str);
             }
+            // The Forerunner can report a failed object while the object is actually gone.
+            // Callers must verify absence by re-enumeration; do not treat results.Count as truth.
         }
 
         public ulong GetFreeSpace()
@@ -1982,6 +2022,36 @@ namespace GarminMusicManager.Tests
             Check.Equal(1, report.UnresolvedReferenceCount, "unresolved");
         }
 
+        [Test]
+        public static void ResolvesVolumePrefixedPlaylistLine()
+        {
+            FakeWpdSession fake = new FakeWpdSession();
+            Add(fake, "D", "", "Music", true, 0);
+            Add(fake, "F1", "D", "Music\\A", true, 0);
+            Add(fake, "T1", "F1", "Music\\A\\x.MP3", false, 100);
+            Add(fake, "P1", "D", "Music\\list.m3u8", false, 10);
+            fake.AddFile("T1", new byte[] { 1 });
+            fake.AddFile("P1", Encoding.UTF8.GetBytes("0:/MUSIC/A/x.MP3\r\n"));
+            ScanReport report = DeviceScanner.Scan(fake, GarminDeviceXml.Parse("<Device />"));
+            Check.True(report.ReferenceResolutionComplete, "complete");
+            Check.Equal("T1", report.Playlists[0].Entries[0].Track.ObjectId, "resolved");
+        }
+
+        [Test]
+        public static void UsesOriginalFileNameForExtensionAndPath()
+        {
+            FakeWpdSession fake = new FakeWpdSession();
+            Add(fake, "D", "", "Music", true, 0);
+            WpdEntry p = new WpdEntry();
+            p.ObjectId = "P1"; p.ParentId = "D"; p.Name = "洛天依";
+            p.OriginalFileName = "洛天依.m3u8"; p.Path = "Music\\洛天依.m3u8";
+            fake.AddEntry(p);
+            fake.AddFile("P1", Encoding.UTF8.GetBytes("0:/MUSIC/x.MP3\r\n"));
+            ScanReport report = DeviceScanner.Scan(fake, GarminDeviceXml.Parse("<Device />"));
+            Check.Equal(1, report.PlaylistCount, "playlist by original name");
+            Check.Equal("洛天依", report.Playlists[0].Name, "display name");
+        }
+
         private static void Add(FakeWpdSession fake, string id, string parentId, string path, bool folder, ulong size)
         {
             WpdEntry e = new WpdEntry();
@@ -2015,13 +2085,14 @@ namespace GarminMusicManager.Core.Scan
             foreach (WpdEntry e in all)
             {
                 if (e.IsFolder || e.ObjectId == session.StorageObjectId) continue;
-                string ext = (Path.GetExtension(e.Name) ?? "").ToLowerInvariant();
+                string fileName = string.IsNullOrEmpty(e.OriginalFileName) ? e.Name : e.OriginalFileName;
+                string ext = (Path.GetExtension(fileName) ?? "").ToLowerInvariant();
                 if (IsUnder(e.Path, paths.TrackRoot) && paths.AudioExtensions.Contains(ext))
                 {
                     TrackInfo t = new TrackInfo();
                     t.ObjectId = e.ObjectId; t.Path = e.Path; t.Size = e.Size;
                     t.DurationTicks = (long)e.DurationTicks;
-                    t.Title = Path.GetFileNameWithoutExtension(e.Name);
+                    t.Title = Path.GetFileNameWithoutExtension(e.Path);
                     tracks.Add(t);
                     tracksByPath[t.Path] = t;
                 }
@@ -2148,6 +2219,8 @@ private static int Report(string[] args)
     return 0;
 }
 ```
+
+**Real-device baseline (2026-11-26):** 744 folders, 646 files (637 tracks + 9 playlists); 9 playlists with 361 entries, all 361 resolved using `OriginalFileName` and volume-prefix stripping. `洛天依.m3u8` has 199 entries with lines like `0:/MUSIC/...`. Use this as the read-only acceptance target; the device is authoritative over the older Express cache.
 
 - [ ] **Step 4: Build and run offline tests**
 
@@ -2376,6 +2449,8 @@ if (args[0] == "create-test-playlist") return CreateTestPlaylist(args);
 ```
 
 The probe uses a unique name and is deleted after verification, so it overwrites no existing data and needs no playlist backup. Bulk writes still back up all playlists before execution.
+
+The spike already proved create/read/delete on the Forerunner 965. Deletes must be verified by re-enumeration: the device can report a failed object while the object is actually gone.
 
 - [ ] **Step 4: Manual gate (watch connected)**
 
@@ -3180,8 +3255,8 @@ git commit -m "docs: add README and harden WPD retries"
 - [ ] `build.cmd test` → 0 failed, and the batch file returns the test exit code (not a stale `%errorlevel%`).
 - [ ] Offline tests cover M3U, paths, strict write guard, refcount, suspected/verified duplicates, delete plans, cleanup plans, and invalid `--mode`.
 - [ ] `devices` lists the Forerunner when connected and returns `WATCH_NOT_READY` when not.
-- [ ] `report` produces a JSON file; unresolved/ambiguous reference counts are explicit; 637/9 is only a historical comparison, not an acceptance target.
-- [ ] `test-write --confirm` uses a unique name, verifies parent/name/bytes, deletes and verifies absence, then issues a device+storage-bound write approval.
+- [ ] `report` produces a JSON file; unresolved/ambiguous reference counts are explicit; the 2026-11-26 baseline is 744 folders, 646 files, 637 tracks, 9 playlists, 361 entries, 0 unresolved/ambiguous. The 637/9 Express cache is only an object-count comparison.
+- [ ] `test-write --confirm` uses a unique name, verifies parent/name/bytes, deletes and verifies absence by re-enumeration (the WPD delete result collection is not treated as truth), then issues a device+storage-bound write approval.
 - [ ] A write command without approval, with expired approval, or with approval for another device/storage is rejected before any device write.
 - [ ] A subdirectory playlist with a relative entry resolves correctly; an unresolvable/ambiguous entry sets `ReferenceResolutionComplete=false` and blocks `exclusive`, `all`, and `clean`.
 - [ ] `delete-playlist --mode playlist` on a disposable playlist removes only the `.m3u8`.
