@@ -370,15 +370,14 @@ namespace GarminMusicManager.App
             _bottomPanel.Controls.Add(_writeStatusLabel);
             sidebar.Controls.Add(_bottomPanel);
 
-            Panel rightLine = new Panel();
-            rightLine.Dock = DockStyle.Right;
-            rightLine.Width = 1;
-            rightLine.BackColor = Theme.Border;
-            sidebar.Controls.Add(rightLine);
             sidebar.Paint += delegate(object sender, PaintEventArgs e)
             {
-                using (Pen pen = new Pen(Theme.BorderSoft))
+                using (Pen pen = new Pen(Theme.Border))
+                {
                     e.Graphics.DrawLine(pen, 0, 0, 0, sidebar.Height - 1);
+                    e.Graphics.DrawLine(pen, sidebar.Width - 1, 0, sidebar.Width - 1,
+                        sidebar.Height - 1);
+                }
             };
             return sidebar;
         }
