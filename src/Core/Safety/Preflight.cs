@@ -24,7 +24,22 @@ namespace GarminMusicManager.Core.Safety
                 _mutex = new Mutex(true, "GarminMusicManagerWrite", out created);
             }
             if (!created)
+            {
+                try { _mutex.Dispose(); }
+                catch { }
+                _mutex = null;
                 throw new InvalidOperationException("Another GarminMusicManager write operation is running.");
+            }
+        }
+
+        public static void ReleaseSingleInstance()
+        {
+            if (_mutex == null) return;
+            try { _mutex.ReleaseMutex(); }
+            catch { }
+            try { _mutex.Dispose(); }
+            catch { }
+            _mutex = null;
         }
 
         public static void RefuseIfExpressRunning()

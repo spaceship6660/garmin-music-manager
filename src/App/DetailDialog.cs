@@ -9,6 +9,11 @@ namespace GarminMusicManager.App
 {
     public sealed class DetailDialog : Form
     {
+        private UiButton _deleteButton;
+        private Label _note;
+
+        public bool DeleteRequested { get; private set; }
+
         [DllImport("user32.dll")]
         private static extern bool ReleaseCapture();
 
@@ -150,6 +155,24 @@ namespace GarminMusicManager.App
             note.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             note.Location = new Point(24, ClientSize.Height - 34);
             Controls.Add(note);
+            _note = note;
+
+            _deleteButton = new UiButton();
+            _deleteButton.Text = "删除歌单…";
+            _deleteButton.Width = 96;
+            _deleteButton.Height = 32;
+            _deleteButton.Ghost = true;
+            _deleteButton.ForeColor = Theme.AccentDark;
+            _deleteButton.HoverColor = Theme.AccentSoft;
+            _deleteButton.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            _deleteButton.Location = new Point(ClientSize.Width - 204, ClientSize.Height - 40);
+            _deleteButton.Visible = false;
+            _deleteButton.Click += delegate
+            {
+                DeleteRequested = true;
+                Close();
+            };
+            Controls.Add(_deleteButton);
 
             UiButton closeButton = new UiButton();
             closeButton.Text = "关闭";
@@ -176,6 +199,13 @@ namespace GarminMusicManager.App
                 using (Pen pen = new Pen(Theme.Border))
                     e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
             };
+        }
+
+        public void EnableDelete()
+        {
+            _deleteButton.Visible = true;
+            _deleteButton.BringToFront();
+            _note.Text = "删除前会重新扫描；备份只包含歌单文件";
         }
 
         private void UpdateRegion()

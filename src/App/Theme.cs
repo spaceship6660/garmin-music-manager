@@ -31,6 +31,7 @@ namespace GarminMusicManager.App
         public static readonly Color Accent = Color.FromArgb(192, 15, 40);
         public static readonly Color AccentDark = Color.FromArgb(161, 13, 34);
         public static readonly Color AccentSoft = Color.FromArgb(252, 243, 244);
+        public static readonly Color AccentBorder = Color.FromArgb(241, 194, 201);
         public static readonly Color OnAccent = Color.FromArgb(255, 255, 255);
 
         public static readonly Color Blue = Color.FromArgb(37, 99, 235);

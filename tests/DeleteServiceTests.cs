@@ -164,6 +164,43 @@ namespace GarminMusicManager.Tests
         }
 
         [Test]
+        public static void ExecuteAllDeletesTracksAndTarget()
+        {
+            ScanReport report = Report();
+            PlaylistIndex index = PlaylistIndex.Build(report.Playlists);
+            DeletePlan plan = PlaylistDeleteService.BuildPlan(report, index, Paths(),
+                "Music\\A.m3u8", DeleteMode.AllTracks);
+            FakeWpdSession fake = new FakeWpdSession();
+            AddFake(fake, "D", "", "Music", true);
+            AddFake(fake, "PA", "D", "Music\\A.m3u8", false);
+            AddFake(fake, "PB", "D", "Music\\B.m3u8", false);
+            AddFake(fake, "Music\\x.mp3", "D", "Music\\x.mp3", false);
+            AddFake(fake, "Music\\y.mp3", "D", "Music\\y.mp3", false);
+            AddFake(fake, "Music\\z.mp3", "D", "Music\\z.mp3", false);
+
+            int maxTotal = 0;
+            int maxCurrent = 0;
+            DeleteResult result = PlaylistDeleteService.Execute(plan, report, fake, Paths(),
+                delegate(string stage, int current, int total)
+                {
+                    if (total > 0)
+                    {
+                        maxTotal = Math.Max(maxTotal, total);
+                        maxCurrent = Math.Max(maxCurrent, current);
+                    }
+                });
+            Check.Equal(2, result.DeletedTracks, "two tracks");
+            Check.Equal("Music\\A.m3u8", result.DeletedPlaylist, "target deleted");
+            Check.Equal(0, result.FailedTracks.Count, "no failures");
+            Check.True(WpdLookup.Find(fake, "Music\\x.mp3") == null, "x gone");
+            Check.True(WpdLookup.Find(fake, "Music\\y.mp3") == null, "y gone");
+            Check.True(WpdLookup.Find(fake, "Music\\A.m3u8") == null, "A gone");
+            Check.True(WpdLookup.Find(fake, "Music\\B.m3u8") != null, "B kept");
+            Check.Equal(2, maxTotal, "progress total");
+            Check.Equal(2, maxCurrent, "progress complete");
+        }
+
+        [Test]
         public static void ExecuteStopsBeforePlaylistWhenTrackFails()
         {
             ScanReport report = Report();

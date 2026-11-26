@@ -3189,7 +3189,9 @@ git commit -m "feat: add duplicate and orphan cleanup"
 
 ### Phase 2 (separate plan): WinForms UI
 
-> **2026-11-26 update:** at the user's request the read-only UI was implemented early on `task-1-4-core` (light Clarity theme, virtualized list, storage bar). See design §6.4 for the decisions, including no WPD cover reads (too slow) and duplicate-group single-click details. Write mode / delete dialogs remain for Tasks 9–11.
+> **2026-11-26 update:** the UI was implemented early on `task-1-4-core` (light Clarity theme, virtualized list, storage bar). Production defaults to write-ready: the UI reuses a valid approval or runs the same temporary write probe automatically, then enables playlist deletion from the detail dialog with mode selection, fresh rescan/plan comparison, backups and an undo path for playlist-only deletions. `exclusive`/`all` UI modes share the tested services; duplicate/orphan cleanup remains CLI-only. Read-only is a dev-only `GMM_READONLY=1` switch.
+>
+> The user later manually deleted the 30-track 网易云日推 playlist through the UI `all` mode; the current device baseline is 607 tracks / 8 playlists / 331 entries (the earlier 637/9/361 baseline is not an error). That 2-minute run drove the batch-delete optimization (snapshot → bulk delete → single verification) and the modal progress/ETA window. UI backups are capped to the latest operation; older/undo-completed backups are deleted. See design §6.4.
 
 Do not implement this in the current plan. After the CLI passes the manual device protocol, write a second plan that wraps the same Core services in WinForms. The UI must not contain new device logic; every action goes through the tested services and the same safety gates.
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using GarminMusicManager.Core.Garmin;
 using GarminMusicManager.Core.Wpd;
 
@@ -147,6 +148,12 @@ namespace GarminMusicManager.Core.Services
         public static DeleteResult Execute(DeletePlan plan, ScanReport report,
             IWpdSession session, GarminPaths paths)
         {
+            return Execute(plan, report, session, paths, null);
+        }
+
+        public static DeleteResult Execute(DeletePlan plan, ScanReport report,
+            IWpdSession session, GarminPaths paths, Action<string, int, int> progress)
+        {
             Dictionary<string, TrackInfo> tracks =
                 new Dictionary<string, TrackInfo>(StringComparer.OrdinalIgnoreCase);
             foreach (PlaylistInfo playlist in report.Playlists)
@@ -159,67 +166,112 @@ namespace GarminMusicManager.Core.Services
                 if (!tracks.ContainsKey(path)) throw new InvalidOperationException("Track not found: " + path);
             }
 
-            DeleteResult result = new DeleteResult();
-
+            // One snapshot replaces a full enumeration before every single delete.
+            Dictionary<string, WpdEntry> snapshot = Snapshot(session);
+            WpdEntry targetEntry;
+            if (!snapshot.TryGetValue(DevicePaths.Normalize(plan.PlaylistPath), out targetEntry)
+                || targetEntry.IsFolder || targetEntry.ObjectId != plan.PlaylistObjectId)
+                throw new InvalidOperationException("Playlist object changed: " + plan.PlaylistPath);
             foreach (PlaylistRewrite rewrite in plan.Rewrites)
             {
-                WpdEntry old = WpdLookup.Find(session, rewrite.PlaylistPath);
-                if (old == null) throw new InvalidOperationException(
-                    "Playlist not found: " + rewrite.PlaylistPath);
-                if (old.ObjectId != rewrite.ObjectId) throw new InvalidOperationException(
-                    "Playlist object changed: " + rewrite.PlaylistPath);
-                string parentPath = Path.GetDirectoryName(rewrite.PlaylistPath.Replace('/', '\\'));
-                WpdEntry parent = WpdLookup.Find(session, parentPath);
-                if (parent == null || !parent.IsFolder) throw new InvalidOperationException(
-                    "Playlist parent not found: " + parentPath);
-
-                if (!WpdRetry.DeleteWithReconcile(session, old.ObjectId, rewrite.PlaylistPath))
-                    throw new InvalidOperationException(
-                        "Playlist rewrite delete did not take effect: " + rewrite.PlaylistPath);
-
-                string name = Path.GetFileName(rewrite.PlaylistPath.Replace('/', '\\'));
-                try { session.WriteTextFile(parent.ObjectId, name, rewrite.NewContent); }
-                catch (Exception ex)
-                {
-                    throw new InvalidOperationException(
-                        "OUTCOME_UNKNOWN: rewrite may or may not have been written: "
-                        + rewrite.PlaylistPath, ex);
-                }
-                WpdEntry written = WpdLookup.Find(session, rewrite.PlaylistPath);
-                if (written == null || session.ReadTextFile(written.ObjectId) != rewrite.NewContent)
-                    throw new InvalidOperationException(
-                        "Rewrite verification failed for " + rewrite.PlaylistPath);
-                result.CompletedSteps.Add("rewrite:" + rewrite.PlaylistPath);
+                WpdEntry old;
+                if (!snapshot.TryGetValue(DevicePaths.Normalize(rewrite.PlaylistPath), out old)
+                    || old.IsFolder || old.ObjectId != rewrite.ObjectId)
+                    throw new InvalidOperationException("Playlist object changed: " + rewrite.PlaylistPath);
             }
-
             foreach (string path in plan.TrackPaths)
             {
-                TrackInfo track = tracks[path];
-                WpdEntry current = WpdLookup.Find(session, path);
-                if (current == null || current.ObjectId != track.ObjectId || current.IsFolder)
-                {
-                    result.FailedTracks.Add(track);
-                    continue;
-                }
-                if (!WpdRetry.DeleteWithReconcile(session, track.ObjectId, path))
-                {
-                    result.FailedTracks.Add(track);
-                    continue;
-                }
-                result.DeletedTracks++;
-                result.CompletedSteps.Add("delete-track:" + path);
+                WpdEntry current;
+                if (!snapshot.TryGetValue(DevicePaths.Normalize(path), out current)
+                    || current.IsFolder || current.ObjectId != tracks[path].ObjectId)
+                    throw new InvalidOperationException("Track changed or missing: " + path);
             }
-            if (result.FailedTracks.Count > 0) return result;
 
-            WpdEntry target = WpdLookup.Find(session, plan.PlaylistPath);
-            if (target == null || target.ObjectId != plan.PlaylistObjectId)
-                throw new InvalidOperationException("Playlist object changed: " + plan.PlaylistPath);
+            DeleteResult result = new DeleteResult();
+
+            if (plan.Rewrites.Count > 0)
+            {
+                if (progress != null) progress("正在重写共享歌单…", 0, 0);
+                foreach (PlaylistRewrite rewrite in plan.Rewrites)
+                {
+                    WpdEntry old;
+                    snapshot.TryGetValue(DevicePaths.Normalize(rewrite.PlaylistPath), out old);
+                    string parentPath = Path.GetDirectoryName(rewrite.PlaylistPath.Replace('/', '\\'));
+                    WpdEntry parent;
+                    if (!snapshot.TryGetValue(DevicePaths.Normalize(parentPath), out parent)
+                        || !parent.IsFolder)
+                        throw new InvalidOperationException("Playlist parent not found: " + parentPath);
+
+                    if (!WpdRetry.DeleteWithReconcile(session, old.ObjectId, rewrite.PlaylistPath))
+                        throw new InvalidOperationException(
+                            "Playlist rewrite delete did not take effect: " + rewrite.PlaylistPath);
+
+                    string name = Path.GetFileName(rewrite.PlaylistPath.Replace('/', '\\'));
+                    try { session.WriteTextFile(parent.ObjectId, name, rewrite.NewContent); }
+                    catch (Exception ex)
+                    {
+                        throw new InvalidOperationException(
+                            "OUTCOME_UNKNOWN: rewrite may or may not have been written: "
+                            + rewrite.PlaylistPath, ex);
+                    }
+                    WpdEntry written = WpdLookup.Find(session, rewrite.PlaylistPath);
+                    if (written == null || session.ReadTextFile(written.ObjectId) != rewrite.NewContent)
+                        throw new InvalidOperationException(
+                            "Rewrite verification failed for " + rewrite.PlaylistPath);
+                    result.CompletedSteps.Add("rewrite:" + rewrite.PlaylistPath);
+                }
+            }
+
+            if (plan.TrackPaths.Count > 0)
+            {
+                if (progress != null) progress("正在删除曲目…", 0, plan.TrackPaths.Count);
+                int deleted = 0;
+                foreach (string path in plan.TrackPaths)
+                {
+                    try { session.DeleteObject(tracks[path].ObjectId); }
+                    catch (COMException) { }
+                    deleted++;
+                    if (progress != null) progress("正在删除曲目…", deleted, plan.TrackPaths.Count);
+                }
+
+                if (progress != null)
+                    progress("正在复核删除结果…", plan.TrackPaths.Count, plan.TrackPaths.Count);
+                Dictionary<string, WpdEntry> after = Snapshot(session);
+                foreach (string path in plan.TrackPaths)
+                {
+                    WpdEntry remaining;
+                    if (after.TryGetValue(DevicePaths.Normalize(path), out remaining))
+                    {
+                        result.FailedTracks.Add(tracks[path]);
+                    }
+                    else
+                    {
+                        result.DeletedTracks++;
+                        result.CompletedSteps.Add("delete-track:" + path);
+                    }
+                }
+                if (result.FailedTracks.Count > 0) return result;
+            }
+
+            if (progress != null) progress("正在删除歌单…", 0, 0);
             if (!WpdRetry.DeleteWithReconcile(session, plan.PlaylistObjectId, plan.PlaylistPath))
                 throw new InvalidOperationException(
                     "Playlist deletion did not take effect: " + plan.PlaylistPath);
             result.DeletedPlaylist = plan.PlaylistPath;
             result.CompletedSteps.Add("delete-playlist:" + plan.PlaylistPath);
             return result;
+        }
+
+        private static Dictionary<string, WpdEntry> Snapshot(IWpdSession session)
+        {
+            Dictionary<string, WpdEntry> map =
+                new Dictionary<string, WpdEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (WpdEntry entry in session.EnumerateAll())
+            {
+                string key = DevicePaths.Normalize(entry.Path);
+                if (key.Length > 0) map[key] = entry;
+            }
+            return map;
         }
 
         private static int CountEntries(string text)
