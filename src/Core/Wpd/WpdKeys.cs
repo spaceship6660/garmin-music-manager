@@ -19,6 +19,7 @@ namespace GarminMusicManager.Core.Wpd
         public static readonly Api._tagpropertykey MediaAlbum = Key("2ed8ba05-0ad3-42dc-b0d0-bc95ac396ac8", 25);
         public static readonly Api._tagpropertykey MediaGenre = Key("2ed8ba05-0ad3-42dc-b0d0-bc95ac396ac8", 32);
         public static readonly Api._tagpropertykey MediaTrackNumber = Key("2ed8ba05-0ad3-42dc-b0d0-bc95ac396ac8", 22);
+        public static readonly Api._tagpropertykey StorageCapacity = Key("01a3057a-74d6-4e80-bea7-dc4c212ce50a", 4);
         public static readonly Api._tagpropertykey StorageFreeSpace = Key("01a3057a-74d6-4e80-bea7-dc4c212ce50a", 5);
         public static readonly Api._tagpropertykey ResourceDefault = Key("e81e79be-34f0-41bf-b53f-f1a06ae87842", 0);
 

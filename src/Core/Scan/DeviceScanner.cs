@@ -27,8 +27,16 @@ namespace GarminMusicManager.Core.Scan
                     t.ObjectId = e.ObjectId;
                     t.Path = e.Path;
                     t.Size = e.Size;
-                    t.DurationTicks = (long)e.DurationTicks;
-                    t.Title = Path.GetFileNameWithoutExtension(e.Path);
+                    // WPD_MEDIA_DURATION is reported in milliseconds.
+                    t.DurationTicks = e.DurationTicks > 0
+                        ? (long)e.DurationTicks * TimeSpan.TicksPerMillisecond
+                        : 0;
+                    t.Title = string.IsNullOrEmpty(e.MediaTitle)
+                        ? Path.GetFileNameWithoutExtension(e.Path)
+                        : e.MediaTitle;
+                    t.Artist = e.MediaArtist ?? "";
+                    t.Album = e.MediaAlbum ?? "";
+                    t.Genre = e.MediaGenre ?? "";
                     tracks.Add(t);
                     tracksByPath[t.Path] = t;
                 }
@@ -86,6 +94,7 @@ namespace GarminMusicManager.Core.Scan
             report.TrackRoot = paths.TrackRoot;
             report.PlaylistRoot = paths.PlaylistRoot;
             report.TrackCount = tracks.Count;
+            report.Tracks = tracks;
             report.PlaylistCount = playlists.Count;
             report.Playlists = playlists;
             report.Orphans = orphans;

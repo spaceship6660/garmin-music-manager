@@ -28,6 +28,10 @@ namespace GarminMusicManager.Core
         public bool IsStorage { get; set; }
         public ulong Size { get; set; }
         public ulong DurationTicks { get; set; }
+        public string MediaTitle { get; set; }
+        public string MediaArtist { get; set; }
+        public string MediaAlbum { get; set; }
+        public string MediaGenre { get; set; }
         public string ContentType { get; set; }
 
         public WpdEntry()
@@ -37,6 +41,10 @@ namespace GarminMusicManager.Core
             Name = "";
             OriginalFileName = "";
             Path = "";
+            MediaTitle = "";
+            MediaArtist = "";
+            MediaAlbum = "";
+            MediaGenre = "";
             ContentType = "";
         }
     }
@@ -129,6 +137,7 @@ namespace GarminMusicManager.Core
         public int UnresolvedReferenceCount { get; set; }
         public bool ReferenceResolutionComplete { get; set; }
         public long TotalTrackBytes { get; set; }
+        public List<TrackInfo> Tracks { get; set; }
         public List<PlaylistInfo> Playlists { get; set; }
         public List<DuplicateGroup> Duplicates { get; set; }
         public List<TrackInfo> Orphans { get; set; }
@@ -139,6 +148,7 @@ namespace GarminMusicManager.Core
             StorageName = "";
             TrackRoot = "";
             PlaylistRoot = "";
+            Tracks = new List<TrackInfo>();
             Playlists = new List<PlaylistInfo>();
             Duplicates = new List<DuplicateGroup>();
             Orphans = new List<TrackInfo>();

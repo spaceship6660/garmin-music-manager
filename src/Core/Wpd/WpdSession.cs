@@ -120,12 +120,26 @@ namespace GarminMusicManager.Core.Wpd
             {
                 try
                 {
-                    Api.IPortableDeviceValues media = GetValues(objectId, WpdKeys.MediaDuration);
+                    Api.IPortableDeviceValues media = GetValues(objectId,
+                        WpdKeys.MediaTitle, WpdKeys.MediaDuration, WpdKeys.MediaArtist,
+                        WpdKeys.MediaAlbum, WpdKeys.MediaGenre);
+                    e.MediaTitle = TryGetString(media, WpdKeys.MediaTitle);
+                    e.MediaArtist = TryGetString(media, WpdKeys.MediaArtist);
+                    e.MediaAlbum = TryGetString(media, WpdKeys.MediaAlbum);
+                    e.MediaGenre = TryGetString(media, WpdKeys.MediaGenre);
                     e.DurationTicks = TryGetULong(media, WpdKeys.MediaDuration);
                 }
                 catch (COMException) { }
             }
             return e;
+        }
+
+        public string ReadDeviceXml()
+        {
+            WpdEntry garmin = FindChildByName(StorageObjectId, "Garmin");
+            if (garmin == null) return "";
+            WpdEntry xml = FindChildByName(garmin.ObjectId, "GarminDevice.xml");
+            return xml == null ? "" : ReadTextFile(xml.ObjectId);
         }
 
         private Api.IPortableDeviceValues GetValues(string objectId, params Api._tagpropertykey[] keys)
@@ -191,7 +205,12 @@ namespace GarminMusicManager.Core.Wpd
 
         public byte[] ReadFile(string objectId)
         {
-            Api._tagpropertykey key = WpdKeys.ResourceDefault;
+            return ReadResource(objectId, WpdKeys.ResourceDefault);
+        }
+
+        private byte[] ReadResource(string objectId, Api._tagpropertykey resourceKey)
+        {
+            Api._tagpropertykey key = resourceKey;
             uint bufferSize = 0;
             Api.IStream apiStream;
             _resources.GetStream(objectId, ref key, 0, ref bufferSize, out apiStream);
@@ -276,8 +295,18 @@ namespace GarminMusicManager.Core.Wpd
 
         public ulong GetFreeSpace()
         {
-            Api.IPortableDeviceValues values = GetValues(StorageObjectId, WpdKeys.StorageFreeSpace);
-            return TryGetULong(values, WpdKeys.StorageFreeSpace);
+            ulong capacity;
+            ulong free;
+            GetStorageSpace(out capacity, out free);
+            return free;
+        }
+
+        public void GetStorageSpace(out ulong capacity, out ulong free)
+        {
+            Api.IPortableDeviceValues values = GetValues(StorageObjectId,
+                WpdKeys.StorageCapacity, WpdKeys.StorageFreeSpace);
+            capacity = TryGetULong(values, WpdKeys.StorageCapacity);
+            free = TryGetULong(values, WpdKeys.StorageFreeSpace);
         }
 
         private static void SetString(Api.IPortableDeviceValues values, Api._tagpropertykey key, string value)
