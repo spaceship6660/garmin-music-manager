@@ -7,6 +7,7 @@ using GarminMusicManager.Core;
 using GarminMusicManager.Core.Garmin;
 using GarminMusicManager.Core.Safety;
 using GarminMusicManager.Core.Scan;
+using GarminMusicManager.Core.Services;
 using GarminMusicManager.Core.Wpd;
 
 namespace GarminMusicManager.Cli
@@ -24,6 +25,7 @@ namespace GarminMusicManager.Cli
             if (args[0] == "report") return Report(args);
             if (args[0] == "test-write") return TestWrite(args);
             if (args[0] == "create-test-playlist") return CreateTestPlaylist(args);
+            if (args[0] == "delete-playlist") return DeletePlaylist(args);
             PrintUsage();
             return 2;
         }
@@ -234,6 +236,115 @@ namespace GarminMusicManager.Cli
             return 0;
         }
 
+        private static int DeletePlaylist(string[] args)
+        {
+            string name = GetArg(args, "--name");
+            string modeText = GetArg(args, "--mode");
+            bool confirm = Array.IndexOf(args, "--confirm") >= 0;
+            if (name == null || modeText == null)
+            {
+                Console.WriteLine("usage: delete-playlist --name <name> --mode playlist|exclusive|all [--confirm]");
+                return 2;
+            }
+            DeleteMode mode;
+            if (!PlaylistDeleteService.TryParseMode(modeText, out mode))
+            {
+                Console.WriteLine("Invalid --mode: " + modeText);
+                return 2;
+            }
+            WpdDeviceInfo target = FindForerunner();
+            if (target == null)
+            {
+                Console.WriteLine("WATCH_NOT_READY");
+                return 3;
+            }
+            if (confirm)
+            {
+                Preflight.AcquireSingleInstance();
+                Preflight.RefuseIfExpressRunning();
+            }
+
+            using (WpdSession session = new WpdSession())
+            {
+                session.Open(target.PnpId);
+                GarminPaths paths = LoadPaths(session);
+                if (!paths.RootTrusted)
+                {
+                    Console.WriteLine("ROOT_UNTRUSTED");
+                    return 9;
+                }
+                ScanReport report = DeviceScanner.Scan(session, paths);
+                PlaylistInfo found = null;
+                foreach (PlaylistInfo playlist in report.Playlists)
+                {
+                    if (!string.Equals(playlist.Name, name, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (found != null)
+                    {
+                        Console.WriteLine("Ambiguous playlist name: " + name);
+                        return 7;
+                    }
+                    found = playlist;
+                }
+                if (found == null)
+                {
+                    Console.WriteLine("Playlist not found: " + name);
+                    return 8;
+                }
+                if (mode != DeleteMode.PlaylistOnly && !report.ReferenceResolutionComplete)
+                {
+                    Console.WriteLine("REFERENCE_RESOLUTION_INCOMPLETE: refusing refcount-based deletion");
+                    return 12;
+                }
+                PlaylistIndex index = PlaylistIndex.Build(report.Playlists);
+                DeletePlan plan = PlaylistDeleteService.BuildPlan(report, index, paths,
+                    found.File.Path, mode);
+                Console.WriteLine("playlist=" + plan.PlaylistPath + " tracks=" + plan.TrackPaths.Count
+                    + " shared=" + plan.SharedTrackPaths.Count + " rewrites=" + plan.Rewrites.Count);
+                foreach (string track in plan.TrackPaths) Console.WriteLine("  delete " + track);
+                foreach (PlaylistRewrite rewrite in plan.Rewrites)
+                    Console.WriteLine("  rewrite " + rewrite.PlaylistPath);
+                if (!confirm)
+                {
+                    Console.WriteLine("DRY_RUN");
+                    return 0;
+                }
+
+                WriteApprovalStore.Require(target.PnpId, session.StorageObjectId);
+                string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
+                    + Guid.NewGuid().ToString("N").Substring(0, 6);
+                BackupService backup = new BackupService(Path.Combine("backups", stamp));
+                backup.BackupPlaylists(session, report.Playlists);
+                backup.WritePlan(plan);
+                DeleteResult result;
+                try
+                {
+                    result = PlaylistDeleteService.Execute(plan, report, session, paths);
+                }
+                catch (Exception ex)
+                {
+                    backup.WriteResult("DELETE_FAILED: " + ex.Message);
+                    Console.WriteLine("DELETE_FAILED: " + ex.Message
+                        + " backup=" + Path.GetFullPath(backup.Root));
+                    return 14;
+                }
+                backup.WriteResult(result);
+                Console.WriteLine("DELETED playlist=" + result.DeletedPlaylist
+                    + " tracks=" + result.DeletedTracks
+                    + " failedTracks=" + result.FailedTracks.Count
+                    + " backup=" + Path.GetFullPath(backup.Root));
+                if (result.FailedTracks.Count > 0) return 13;
+            }
+            return 0;
+        }
+
+        private static string GetArg(string[] args, string name)
+        {
+            for (int i = 0; i < args.Length - 1; i++)
+                if (args[i] == name) return args[i + 1];
+            return null;
+        }
+
         private static GarminPaths LoadPaths(IWpdSession session)
         {
             WpdEntry xmlEntry = FindEntryByPath(session, "Garmin\\GarminDevice.xml");
@@ -272,6 +383,7 @@ namespace GarminMusicManager.Cli
             Console.WriteLine("GarminMusicManager report --out reports\\scan.json");
             Console.WriteLine("GarminMusicManager test-write --confirm");
             Console.WriteLine("GarminMusicManager create-test-playlist --confirm");
+            Console.WriteLine("GarminMusicManager delete-playlist --name <name> --mode playlist|exclusive|all [--confirm]");
         }
     }
 }
