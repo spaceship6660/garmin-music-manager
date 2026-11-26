@@ -1,0 +1,7 @@
+bin/
+obj/
+lib/*.dll
+backups/
+logs/
+reports/
+*.user
