@@ -5,6 +5,8 @@ set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
 call "%ROOT%tools\bootstrap.cmd" || exit /b 1
 if not exist "%ROOT%bin" mkdir "%ROOT%bin"
+copy /y "%ROOT%lib\Interop.PortableDeviceApiLib.dll" "%ROOT%bin\" >nul || exit /b 1
+copy /y "%ROOT%lib\Interop.PortableDeviceTypesLib.dll" "%ROOT%bin\" >nul || exit /b 1
 set "REFS=-r:%ROOT%lib\Interop.PortableDeviceApiLib.dll -r:%ROOT%lib\Interop.PortableDeviceTypesLib.dll -r:System.Windows.Forms.dll -r:System.Drawing.dll -r:System.Web.Extensions.dll -r:System.Xml.dll -r:System.Xml.Linq.dll"
 (for /r "%ROOT%src" %%f in (*.cs) do @echo "%%f") > "%ROOT%bin\sources.rsp"
 "%CSC%" -nologo -platform:x86 -target:exe -out:"%ROOT%bin\GarminMusicManager.exe" %REFS% @"%ROOT%bin\sources.rsp"
