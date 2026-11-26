@@ -332,8 +332,8 @@ namespace GarminMusicManager.App
 
             _rescan = new UiButton();
             _rescan.Text = "重新扫描";
-            _rescan.Location = new Point(0, 0);
-            _rescan.Size = new Size(192, 36);
+            _rescan.Location = new Point(8, 0);
+            _rescan.Size = new Size(176, 36);
             _rescan.Font = Theme.Body;
             _rescan.ForeColor = Theme.Fg2;
             _rescan.HoverColor = Theme.Selection;
@@ -343,8 +343,8 @@ namespace GarminMusicManager.App
             _undoLastButton = new UiButton();
             _undoLastButton.Text = "撤销上次删除";
             _undoLastButton.Ghost = true;
-            _undoLastButton.Location = new Point(0, 42);
-            _undoLastButton.Size = new Size(192, 28);
+            _undoLastButton.Location = new Point(8, 42);
+            _undoLastButton.Size = new Size(176, 28);
             _undoLastButton.Font = Theme.Small;
             _undoLastButton.ForeColor = Theme.AccentDark;
             _undoLastButton.HoverColor = Theme.AccentSoft;
@@ -363,8 +363,8 @@ namespace GarminMusicManager.App
             _writeStatusLabel.AutoSize = false;
             _writeStatusLabel.TextAlign = ContentAlignment.MiddleCenter;
             _writeStatusLabel.BackColor = Theme.Surface;
-            _writeStatusLabel.Location = new Point(2, 76);
-            _writeStatusLabel.Size = new Size(188, 18);
+            _writeStatusLabel.Location = new Point(8, 76);
+            _writeStatusLabel.Size = new Size(176, 18);
             _writeStatusLabel.Cursor = Cursors.Default;
             _writeStatusLabel.Click += async delegate { await RetryWriteReadyAsync(); };
             _bottomPanel.Controls.Add(_writeStatusLabel);
@@ -375,6 +375,11 @@ namespace GarminMusicManager.App
             rightLine.Width = 1;
             rightLine.BackColor = Theme.Border;
             sidebar.Controls.Add(rightLine);
+            sidebar.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                using (Pen pen = new Pen(Theme.BorderSoft))
+                    e.Graphics.DrawLine(pen, 0, 0, 0, sidebar.Height - 1);
+            };
             return sidebar;
         }
 
