@@ -7,8 +7,15 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using GarminMusicManager.Core;
 using GarminMusicManager.Core.Diagnostics;
+using GarminMusicManager.Core.Garmin;
+using GarminMusicManager.Core.Import;
 using GarminMusicManager.Core.Library;
+using GarminMusicManager.Core.Safety;
+using GarminMusicManager.Core.Scan;
+using GarminMusicManager.Core.Services;
+using GarminMusicManager.Core.Wpd;
 
 namespace GarminMusicManager.App
 {
@@ -41,6 +48,7 @@ namespace GarminMusicManager.App
         private UiButton _scanButton;
         private UiButton _removeFolderButton;
         private UiButton _importButton;
+        private UiButton _importPlaylistButton;
         private UiButton _addPlaylistButton;
         private Label _selectionLabel;
         private Label _statusLabel;
@@ -509,6 +517,19 @@ namespace GarminMusicManager.App
             _removeFolderButton.Click += delegate { RemoveCurrentFolder(); };
             toolbar.Controls.Add(_removeFolderButton);
 
+            _importPlaylistButton = new UiButton();
+            _importPlaylistButton.Text = "导入 M3U/M3U8…";
+            _importPlaylistButton.Ghost = true;
+            _importPlaylistButton.Width = 132;
+            _importPlaylistButton.Height = 24;
+            _importPlaylistButton.Font = Theme.Small;
+            _importPlaylistButton.ForeColor = Theme.Fg2;
+            _importPlaylistButton.HoverColor = Theme.Selection;
+            _importPlaylistButton.Visible = false;
+            _importPlaylistButton.Location = new Point(556, 1);
+            _importPlaylistButton.Click += delegate { ImportPlaylistFile(); };
+            toolbar.Controls.Add(_importPlaylistButton);
+
             _countLabel = new Label();
             _countLabel.Text = "";
             _countLabel.ForeColor = Theme.Fg3;
@@ -606,11 +627,7 @@ namespace GarminMusicManager.App
             _importButton.Width = 110;
             _importButton.Height = 32;
             _importButton.Enabled = false;
-            _importButton.Click += delegate
-            {
-                MessageBox.Show(this, "导入功能在下一步（v2C）实现。", "Garmin Music",
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
-            };
+            _importButton.Click += async delegate { await ImportSelectedAsync(); };
             actions.Controls.Add(_importButton);
 
             _addPlaylistButton = new UiButton();
@@ -692,6 +709,9 @@ namespace GarminMusicManager.App
             if (_list == null) return;
             _backButton.Visible = !string.IsNullOrEmpty(_detailType);
             _removeFolderButton.Visible = _detailType == "folder";
+            if (_importPlaylistButton != null)
+                _importPlaylistButton.Visible = string.IsNullOrEmpty(_detailType)
+                    && _view == LocalView.Playlists;
             _groupBox.Visible = _detailType == null && _view == LocalView.Songs;
             _list.ActivateOnClick = string.IsNullOrEmpty(_detailType)
                 && (_view == LocalView.Albums || _view == LocalView.Artists
@@ -975,7 +995,7 @@ namespace GarminMusicManager.App
         {
             _list.SetColumns(PlaylistColumns());
             _list.EmptyTitle = "本地歌单";
-            _list.EmptySubtitle = "歌单编辑与 M3U 导入将在下一步实现";
+            _list.EmptySubtitle = "用上方「导入 M3U/M3U8…」把手里的歌单导入手表；本地歌单编辑待后续";
             _list.SetRows(new List<LibraryListRow>());
             _countLabel.Text = "0 个歌单";
             _subtitle.Text = "本地歌单";
@@ -1275,7 +1295,7 @@ namespace GarminMusicManager.App
         {
             int count = _list.SelectedCount;
             _selectionLabel.Text = count == 0 ? "未选择歌曲" : "已选 " + count + " 首";
-            _importButton.Enabled = false;
+            _importButton.Enabled = count > 0 && !_busy;
             _addPlaylistButton.Enabled = false;
         }
 
@@ -1446,6 +1466,374 @@ namespace GarminMusicManager.App
             }
         }
 
+        private async Task ImportSelectedAsync()
+        {
+            IList<LocalTrack> tracks = GetSelectedTracks();
+            if (tracks.Count == 0)
+            {
+                MessageBox.Show(this, "先在列表里勾选歌曲、专辑、歌手或文件夹。", "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            await ImportTracksAsync(tracks, SuggestedPlaylistName(), false);
+        }
+
+        private IList<LocalTrack> GetSelectedTracks()
+        {
+            List<LocalTrack> tracks = new List<LocalTrack>();
+            HashSet<string> ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (LibraryListRow row in _list.SelectedItems)
+            {
+                LocalTrack track = row.Tag as LocalTrack;
+                if (track != null) { AddTrack(tracks, ids, track); continue; }
+                AlbumEntry album = row.Tag as AlbumEntry;
+                if (album != null)
+                {
+                    foreach (LocalTrack item in album.Tracks) AddTrack(tracks, ids, item);
+                    continue;
+                }
+                ArtistEntry artist = row.Tag as ArtistEntry;
+                if (artist != null)
+                {
+                    foreach (LocalTrack item in artist.Tracks) AddTrack(tracks, ids, item);
+                    continue;
+                }
+                LibraryFolder folder = row.Tag as LibraryFolder;
+                if (folder != null)
+                {
+                    foreach (LocalTrack item in _index.Tracks)
+                        if (LibraryIndex.IsUnder(item.Path, folder.Root)) AddTrack(tracks, ids, item);
+                }
+            }
+            return tracks;
+        }
+
+        private static void AddTrack(IList<LocalTrack> tracks, HashSet<string> ids,
+            LocalTrack track)
+        {
+            if (track == null) return;
+            string key = string.IsNullOrEmpty(track.TrackId) ? track.Path : track.TrackId;
+            if (ids.Add(key)) tracks.Add(track);
+        }
+
+        private string SuggestedPlaylistName()
+        {
+            if (_list.SelectedItems.Count == 1)
+            {
+                LibraryListRow row = _list.SelectedItems[0];
+                AlbumEntry album = row.Tag as AlbumEntry;
+                if (album != null) return album.Name;
+                ArtistEntry artist = row.Tag as ArtistEntry;
+                if (artist != null) return artist.Name;
+                LibraryFolder folder = row.Tag as LibraryFolder;
+                if (folder != null)
+                {
+                    string name = Path.GetFileName(folder.Root.TrimEnd('\\', '/'));
+                    return string.IsNullOrEmpty(name) ? folder.Root : name;
+                }
+            }
+            IList<LocalTrack> tracks = GetSelectedTracks();
+            if (tracks.Count > 0)
+            {
+                string album = tracks[0].DisplayAlbum();
+                bool same = true;
+                foreach (LocalTrack track in tracks)
+                    if (!string.Equals(track.DisplayAlbum(), album,
+                        StringComparison.OrdinalIgnoreCase))
+                    {
+                        same = false;
+                        break;
+                    }
+                if (same && album != "未知专辑") return album;
+            }
+            return "";
+        }
+
+        private async Task ImportTracksAsync(IList<LocalTrack> tracks, string suggestedPlaylist,
+            bool createPlaylist)
+        {
+            if (_busy) return;
+            if (tracks == null || tracks.Count == 0)
+            {
+                MessageBox.Show(this, "没有可导入的曲目。", "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            _busy = true;
+            UpdateSelectionSummary();
+            if (_importPlaylistButton != null) _importPlaylistButton.Enabled = false;
+            try
+            {
+                DeviceSnapshot snapshot = await ScanDeviceAsync();
+                if (snapshot == null) return;
+                if (!snapshot.HasApproval)
+                {
+                    DialogResult answer = MessageBox.Show(this,
+                        "还没有写入许可。需要创建并删除一个临时歌单来验证写入，继续？",
+                        "写入验证", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                    if (answer != DialogResult.Yes) return;
+                    if (!await VerifyWriteAsync(snapshot)) return;
+                }
+                using (ImportDialog dialog = new ImportDialog(tracks, snapshot.Index,
+                    snapshot.Ledger, snapshot.Paths, suggestedPlaylist, createPlaylist))
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    await ExecuteImportAsync(dialog.Plan, snapshot);
+                }
+            }
+            finally
+            {
+                _busy = false;
+                if (_importPlaylistButton != null) _importPlaylistButton.Enabled = true;
+                UpdateSelectionSummary();
+            }
+        }
+
+        private async Task<DeviceSnapshot> ScanDeviceAsync()
+        {
+            DeviceSnapshot snapshot = null;
+            string error = null;
+            using (BusyDialog dialog = new BusyDialog("正在读取手表", "只读扫描，不会修改手表"))
+            {
+                dialog.Shown += async delegate
+                {
+                    dialog.Report("正在读取手表音乐…", 0, 0);
+                    try
+                    {
+                        snapshot = await Task.Run(delegate
+                        {
+                            Preflight.RefuseIfExpressRunning();
+                            WpdDeviceInfo target = FindGarminDevice();
+                            if (target == null)
+                                throw new InvalidOperationException(
+                                    "没有检测到 Garmin 手表。解锁手表、连接 USB 后重试。");
+                            using (WpdSession session = new WpdSession())
+                            {
+                                session.Open(target.PnpId);
+                                GarminPaths paths = GarminDeviceXml.Parse(session.ReadDeviceXml());
+                                if (!paths.RootTrusted)
+                                    throw new InvalidOperationException("手表媒体根不可信，拒绝导入");
+                                ScanReport report = DeviceScanner.Scan(session, paths);
+                                ulong free = session.GetFreeSpace();
+                                DeviceLedger ledger = DeviceLedger.Load(target.PnpId);
+                                ledger.StorageObjectId = session.StorageObjectId;
+                                bool approved = true;
+                                try
+                                {
+                                    WriteApprovalStore.Require(target.PnpId,
+                                        session.StorageObjectId);
+                                }
+                                catch { approved = false; }
+                                DeviceSnapshot value = new DeviceSnapshot();
+                                value.PnpId = target.PnpId;
+                                value.StorageObjectId = session.StorageObjectId;
+                                value.Name = target.FriendlyName;
+                                value.Paths = paths;
+                                value.Index = DeviceIndex.FromReport(report, target.PnpId,
+                                    session.StorageObjectId, free);
+                                value.Ledger = ledger;
+                                value.HasApproval = approved;
+                                return value;
+                            }
+                        });
+                    }
+                    catch (Exception ex) { error = ex.Message; }
+                    finally { dialog.Finish(); }
+                };
+                dialog.ShowDialog(this);
+            }
+            if (!string.IsNullOrEmpty(error))
+            {
+                MessageBox.Show(this, error, "读取手表失败", MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return null;
+            }
+            return snapshot;
+        }
+
+        private async Task<bool> VerifyWriteAsync(DeviceSnapshot snapshot)
+        {
+            WriteVerifyResult result = null;
+            string error = null;
+            using (BusyDialog dialog = new BusyDialog("正在验证写入",
+                "会创建并立即删除一个临时歌单"))
+            {
+                dialog.Shown += async delegate
+                {
+                    try
+                    {
+                        result = await Task.Run(delegate
+                        {
+                            Preflight.AcquireSingleInstance();
+                            try
+                            {
+                                Preflight.RefuseIfExpressRunning();
+                                using (WpdSession session = new WpdSession())
+                                {
+                                    session.Open(snapshot.PnpId);
+                                    if (!string.Equals(session.StorageObjectId,
+                                        snapshot.StorageObjectId, StringComparison.OrdinalIgnoreCase))
+                                        throw new InvalidOperationException("手表存储已变化，请重新连接");
+                                    GarminPaths paths = GarminDeviceXml.Parse(session.ReadDeviceXml());
+                                    return WriteVerifier.Verify(session, paths, snapshot.PnpId);
+                                }
+                            }
+                            finally { Preflight.ReleaseSingleInstance(); }
+                        });
+                    }
+                    catch (Exception ex) { error = ex.Message; }
+                    finally { dialog.Finish(); }
+                };
+                dialog.ShowDialog(this);
+            }
+            if (!string.IsNullOrEmpty(error))
+            {
+                MessageBox.Show(this, "写入验证失败：" + error, "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+            if (result == null || !result.Success)
+            {
+                MessageBox.Show(this,
+                    "写入验证失败：" + (result == null ? "未知错误" : result.Message),
+                    "Garmin Music", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+            snapshot.HasApproval = true;
+            return true;
+        }
+
+        private async Task ExecuteImportAsync(ImportPlan plan, DeviceSnapshot snapshot)
+        {
+            ImportResult result = null;
+            string error = null;
+            using (BusyDialog dialog = new BusyDialog("正在导入到手表",
+                "可以取消；当前文件完成后停止。不要拔出手表", true))
+            {
+                dialog.Shown += async delegate
+                {
+                    dialog.Report("正在准备导入…", 0, 0);
+                    try
+                    {
+                        result = await Task.Run(delegate
+                        {
+                            Preflight.AcquireSingleInstance();
+                            try
+                            {
+                                Preflight.RefuseIfExpressRunning();
+                                using (WpdSession session = new WpdSession())
+                                {
+                                    session.Open(snapshot.PnpId);
+                                    if (!string.Equals(session.StorageObjectId,
+                                        snapshot.StorageObjectId, StringComparison.OrdinalIgnoreCase))
+                                        throw new InvalidOperationException("手表存储已变化，请重新连接");
+                                    GarminPaths paths = GarminDeviceXml.Parse(session.ReadDeviceXml());
+                                    if (!string.Equals(paths.TrackRoot, snapshot.Paths.TrackRoot,
+                                        StringComparison.OrdinalIgnoreCase))
+                                        throw new InvalidOperationException("手表媒体根已变化，请重新扫描");
+                                    WriteApprovalStore.Require(snapshot.PnpId,
+                                        session.StorageObjectId);
+                                    return ImportService.Execute(plan, session, paths,
+                                        snapshot.Ledger,
+                                        delegate(ImportProgress progress)
+                                        {
+                                            dialog.Report(progress.Stage, progress.Current,
+                                                progress.Total);
+                                        },
+                                        delegate { return dialog.CancelRequested; });
+                                }
+                            }
+                            finally { Preflight.ReleaseSingleInstance(); }
+                        });
+                    }
+                    catch (Exception ex) { error = ex.Message; }
+                    finally { dialog.Finish(); }
+                };
+                dialog.ShowDialog(this);
+            }
+            if (!string.IsNullOrEmpty(error))
+            {
+                MessageBox.Show(this, "导入失败：" + error, "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            if (result == null) return;
+            System.Text.StringBuilder message = new System.Text.StringBuilder();
+            message.AppendLine(result.Cancelled ? "导入已取消。" : "导入完成。");
+            message.AppendLine("成功 " + result.Succeeded + " · 失败 " + result.Failed
+                + " · 跳过 " + result.Skipped);
+            message.AppendLine("写入 " + Theme.FormatBytes(result.BytesWritten));
+            if (!string.IsNullOrEmpty(result.PlaylistName))
+                message.AppendLine("歌单：" + result.PlaylistName);
+            if (!string.IsNullOrEmpty(result.PlaylistError))
+                message.AppendLine("歌单写入失败：" + result.PlaylistError);
+            if (!string.IsNullOrEmpty(result.Error))
+                message.AppendLine("错误：" + result.Error);
+            message.AppendLine();
+            message.AppendLine("请断开重连手表以刷新音乐索引。");
+            MessageBox.Show(this, message.ToString(), "Garmin Music",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        private void ImportPlaylistFile()
+        {
+            if (_busy) return;
+            using (OpenFileDialog dialog = new OpenFileDialog())
+            {
+                dialog.Title = "选择 M3U / M3U8 歌单";
+                dialog.Filter = "M3U 播放列表 (*.m3u;*.m3u8)|*.m3u;*.m3u8|所有文件 (*.*)|*.*";
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                LocalPlaylistImportResult parsed;
+                try
+                {
+                    parsed = LocalPlaylistImporter.Parse(dialog.FileName, _index);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "读取歌单失败：" + ex.Message, "Garmin Music",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+                if (parsed.Tracks.Count == 0)
+                {
+                    MessageBox.Show(this, "歌单里没有找到库内曲目。先把对应文件夹加入本地库并扫描。",
+                        "Garmin Music", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                if (parsed.Missing > 0)
+                {
+                    DialogResult answer = MessageBox.Show(this,
+                        "找到 " + parsed.Tracks.Count + " 首，缺失 " + parsed.Missing
+                        + " 条。只导入找到的曲目？", "Garmin Music",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                    if (answer != DialogResult.Yes) return;
+                }
+                string name = Path.GetFileNameWithoutExtension(dialog.FileName);
+                Task ignored = ImportTracksAsync(parsed.Tracks, name, true);
+            }
+        }
+
+        private static WpdDeviceInfo FindGarminDevice()
+        {
+            foreach (WpdDeviceInfo device in WpdSessionFactory.FindDevices())
+                if (LooksLikeGarmin(device)) return device;
+            return null;
+        }
+
+        private static bool LooksLikeGarmin(WpdDeviceInfo device)
+        {
+            if (!string.IsNullOrEmpty(device.Manufacturer)
+                && device.Manufacturer.IndexOf("Garmin", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+            string name = device.FriendlyName ?? "";
+            return name.IndexOf("Forerunner", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("Venu", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("Fenix", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("Epix", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("Instinct", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("Vivoactive", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         private void OnFormKeyDown(object sender, KeyEventArgs e)
         {
             if (e.Control && e.KeyCode == Keys.F)
@@ -1533,6 +1921,17 @@ namespace GarminMusicManager.App
                 if (bottom) { m.Result = (IntPtr)HTBOTTOM; return; }
             }
             base.WndProc(ref m);
+        }
+
+        private sealed class DeviceSnapshot
+        {
+            public string PnpId;
+            public string StorageObjectId;
+            public string Name;
+            public GarminPaths Paths;
+            public DeviceIndex Index;
+            public DeviceLedger Ledger;
+            public bool HasApproval;
         }
 
         private sealed class AlbumEntry

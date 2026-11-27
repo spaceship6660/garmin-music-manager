@@ -14,6 +14,8 @@ namespace GarminMusicManager.App
         private readonly DateTime _started = DateTime.Now;
         private DateTime _stageStarted = DateTime.Now;
         private bool _finish;
+        private bool _cancelRequested;
+        private readonly bool _allowCancel;
         private int _lastTotal = -1;
 
         [DllImport("user32.dll")]
@@ -22,12 +24,15 @@ namespace GarminMusicManager.App
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
 
-        public BusyDialog(string title, string note)
+        public BusyDialog(string title, string note) : this(title, note, false) { }
+
+        public BusyDialog(string title, string note, bool allowCancel)
         {
+            _allowCancel = allowCancel;
             Text = title;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(520, 292);
+            ClientSize = new Size(520, allowCancel ? 330 : 292);
             BackColor = Theme.Surface;
             Font = Theme.Body;
             ShowInTaskbar = false;
@@ -86,13 +91,34 @@ namespace GarminMusicManager.App
             Controls.Add(_bar);
 
             Label footer = new Label();
-            footer.Text = "完成前此窗口不会关闭；删除中请勿拔出手表。";
+            footer.Text = "完成前此窗口不会关闭；请勿拔出手表。";
             footer.Font = Theme.Micro;
             footer.ForeColor = Theme.Fg4;
-            footer.AutoSize = true;
+            footer.AutoSize = false;
             footer.BackColor = Theme.Surface;
             footer.Location = new Point(28, 240);
+            footer.Size = new Size(380, 18);
             Controls.Add(footer);
+
+            if (allowCancel)
+            {
+                UiButton cancel = new UiButton();
+                cancel.Text = "取消";
+                cancel.Ghost = true;
+                cancel.Width = 72;
+                cancel.Height = 30;
+                cancel.Font = Theme.Small;
+                cancel.ForeColor = Theme.Fg2;
+                cancel.HoverColor = Theme.Selection;
+                cancel.Location = new Point(420, 244);
+                cancel.Click += delegate
+                {
+                    _cancelRequested = true;
+                    cancel.Enabled = false;
+                    cancel.Text = "正在取消…";
+                };
+                Controls.Add(cancel);
+            }
 
             Paint += delegate(object sender, PaintEventArgs e)
             {
@@ -125,6 +151,11 @@ namespace GarminMusicManager.App
             {
                 if (e.KeyCode == Keys.Escape) e.SuppressKeyPress = true;
             };
+        }
+
+        public bool CancelRequested
+        {
+            get { return _cancelRequested; }
         }
 
         public void Report(string stage, int current, int total)

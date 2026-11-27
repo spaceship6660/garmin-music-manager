@@ -2,7 +2,7 @@
 
 日期：2026-11-27
 仓库：`F:\GARIN-MUSIC-MANGER\garmin-music-manager`
-状态：v2A（设备写入 + 诊断）与 v2B（本地库 + 宽列表 UI）已实现；v2C（导入 + 歌单）待实现。v2A 计划见 [2026-11-27-v2a-device-write-diagnostics.md](../plans/2026-11-27-v2a-device-write-diagnostics.md)
+状态：v2A（设备写入 + 诊断）、v2B（本地库 + 宽列表 UI）、v2C（导入 + M3U 歌单导入）已实现；v2C 真机导入与本地歌单编辑待验证/实现。v2A 计划见 [2026-11-27-v2a-device-write-diagnostics.md](../plans/2026-11-27-v2a-device-write-diagnostics.md)
 前置：v1 设计见 [2026-11-21-garmin-music-manager-design.md](2026-11-21-garmin-music-manager-design.md)。v2 取代 v1 中「不包含本地导入/同步」的限制。
 
 ## 1. 背景与要解决的问题
@@ -465,3 +465,11 @@ M0 无剩余未决项。v2C 导入直接按以上结论实现。
 - **UI**：`LibraryForm` + `LibraryList`。宽列表、64px 行高、44px 方形封面、歌曲/专辑/歌手/文件夹分类、歌曲页按专辑/歌手/文件夹分组、详情钻取、搜索/筛选、添加/移出文件夹、扫描进度、Ctrl+1..6；手表管理打开 v1 设备窗口，连接诊断显示 v2A 诊断结果。
 - **数据**：`%LOCALAPPDATA%\GarminMusicManager\library.json`；封面缓存 `artcache\`。
 - **验证**：61 个离线测试通过（扫描、移动自愈、文件名回退、Store 恢复、诊断等）；临时 WAV 演示库实测 UI 分类/详情/快捷键，演示数据已清理。本地歌单与导入 UI 仍为空状态，留给 v2C。
+
+## 17. v2C 实现记录（2026-11-27）
+
+- **Core**：`DeviceIndex`（手表曲目/歌单/可用空间）、`DeviceLedger`（内容哈希 → 设备路径账本）、`ImportPlanner`（去重、已在表、疑似、冲突、格式、空间、目标路径）、`ImportService`（建目录、流式写、大小校验、覆盖、进度/取消、歌单语义校验）、`LocalPlaylistImporter`（本地 M3U/M3U8 解析）。
+- **UI**：`ImportDialog` 预览（状态列表、冲突策略、疑似是否导入、同时创建歌单、空间检查）；`LibraryForm` 支持勾选歌曲/专辑/歌手/文件夹导入、M3U/M3U8 导入、首次写许可验证；`BusyDialog` 增加导入取消。
+- **行为**：目标 `Music\<专辑艺人或歌手>\<专辑>\<原文件名>`；默认跳过同名和疑似已在表；覆盖为显式选择；歌单写入 `0:/...` 行并只包含确认在表的曲目；歌单已存在时自动加 ` (2)` 避免覆盖；导入不删除、不镜像。
+- **验证**：78 个离线测试通过（规划、冲突/去重/空间、FakeWPD 写入/覆盖/失败/歌单、M3U 解析）。**真机导入尚未验证**，连接手表做一次受控导入后再标记。
+- **未完成**：本地歌单新建/编辑/排序与歌曲同步状态；M3U 只解析已在本地库中的路径。
