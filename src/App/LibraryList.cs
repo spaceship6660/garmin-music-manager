@@ -28,6 +28,7 @@ namespace GarminMusicManager.App
     {
         public object Tag;
         public bool IsGroupHeader;
+        public bool ActivateOnClick;
         public string GroupTitle;
         public int GroupCount;
         public string ArtKey;
@@ -561,6 +562,7 @@ namespace GarminMusicManager.App
             Keys modifiers = ModifierKeys;
             bool shift = (modifiers & Keys.Shift) == Keys.Shift;
             bool control = (modifiers & Keys.Control) == Keys.Control;
+            bool onCheck = e.X >= CheckLeft - 2 && e.X <= CheckLeft + 20;
             if (shift)
             {
                 int from = _anchor >= 0 ? _anchor : index;
@@ -586,7 +588,8 @@ namespace GarminMusicManager.App
                 _anchor = index;
                 _focus = index;
             }
-            _pendingActivate = ActivateOnClick && !shift && !control;
+            _pendingActivate = (ActivateOnClick || _rows[index].ActivateOnClick)
+                && !shift && !control && !onCheck;
             Invalidate();
             RaiseSelectionChanged();
         }

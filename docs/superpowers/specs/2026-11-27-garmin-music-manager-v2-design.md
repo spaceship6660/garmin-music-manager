@@ -2,7 +2,7 @@
 
 日期：2026-11-27
 仓库：`F:\GARIN-MUSIC-MANGER\garmin-music-manager`
-状态：v2A（设备写入 + 诊断）、v2B（本地库 + 宽列表 UI）、v2C（导入 + M3U 歌单导入）已实现；v2C 真机导入与本地歌单编辑待验证/实现。v2A 计划见 [2026-11-27-v2a-device-write-diagnostics.md](../plans/2026-11-27-v2a-device-write-diagnostics.md)
+状态：v2A（设备写入 + 诊断）、v2B（本地库 + 宽列表 UI）、v2C（导入 + M3U 歌单导入）已实现；本机音乐与手表视图已整合到同一侧栏/窗口。v2C 真机导入（实际写入）、本地歌单编辑与手表删除 UI 待验证/实现。v2A 计划见 [2026-11-27-v2a-device-write-diagnostics.md](../plans/2026-11-27-v2a-device-write-diagnostics.md)
 前置：v1 设计见 [2026-11-21-garmin-music-manager-design.md](2026-11-21-garmin-music-manager-design.md)。v2 取代 v1 中「不包含本地导入/同步」的限制。
 
 ## 1. 背景与要解决的问题
@@ -462,7 +462,7 @@ M0 无剩余未决项。v2C 导入直接按以上结论实现。
 
 - **Core**：`src/Core/Library/` 下的 `LibraryModels`、`LibraryStore`、`LibraryScanner`、`TagReader`、`AudioSniffer`、`AlbumArtCache`。扫描按 SHA-256 识别移动/改名；文件夹离线时保留记录并标 Offline；OneDrive 占位文件标 CloudOnly；标签失败降级文件名，文件头不像音频标 Suspicious。
 - **依赖**：`TagLibSharp.dll` 由 `tools/bootstrap.cmd` 从 Garmin Express 目录复制，`build.cmd` 链接并复制到 `bin`。
-- **UI**：`LibraryForm` + `LibraryList`。宽列表、64px 行高、44px 方形封面、歌曲/专辑/歌手/文件夹分类、歌曲页按专辑/歌手/文件夹分组、详情钻取、搜索/筛选、添加/移出文件夹、扫描进度、Ctrl+1..6；手表管理打开 v1 设备窗口，连接诊断显示 v2A 诊断结果。
+- **UI**：`LibraryForm` + `LibraryList`。宽列表、64px 行高、44px 方形封面、歌曲/专辑/歌手/文件夹分类、歌曲页按专辑/歌手/文件夹分组、详情钻取、搜索/筛选、添加/移出文件夹、扫描进度、Ctrl+1..6；手表四个视图并入同一侧栏，连接诊断显示 v2A 诊断结果。
 - **数据**：`%LOCALAPPDATA%\GarminMusicManager\library.json`；封面缓存 `artcache\`。
 - **验证**：61 个离线测试通过（扫描、移动自愈、文件名回退、Store 恢复、诊断等）；临时 WAV 演示库实测 UI 分类/详情/快捷键，演示数据已清理。本地歌单与导入 UI 仍为空状态，留给 v2C。
 
@@ -471,5 +471,13 @@ M0 无剩余未决项。v2C 导入直接按以上结论实现。
 - **Core**：`DeviceIndex`（手表曲目/歌单/可用空间）、`DeviceLedger`（内容哈希 → 设备路径账本）、`ImportPlanner`（去重、已在表、疑似、冲突、格式、空间、目标路径）、`ImportService`（建目录、流式写、大小校验、覆盖、进度/取消、歌单语义校验）、`LocalPlaylistImporter`（本地 M3U/M3U8 解析）。
 - **UI**：`ImportDialog` 预览（状态列表、冲突策略、疑似是否导入、同时创建歌单、空间检查）；`LibraryForm` 支持勾选歌曲/专辑/歌手/文件夹导入、M3U/M3U8 导入、首次写许可验证；`BusyDialog` 增加导入取消。
 - **行为**：目标 `Music\<专辑艺人或歌手>\<专辑>\<原文件名>`；默认跳过同名和疑似已在表；覆盖为显式选择；歌单写入 `0:/...` 行并只包含确认在表的曲目；歌单已存在时自动加 ` (2)` 避免覆盖；导入不删除、不镜像。
-- **验证**：78 个离线测试通过（规划、冲突/去重/空间、FakeWPD 写入/覆盖/失败/歌单、M3U 解析）。**真机导入尚未验证**，连接手表做一次受控导入后再标记。
+- **验证**：78 个离线测试通过（规划、冲突/去重/空间、FakeWPD 写入/覆盖/失败/歌单、M3U 解析）。**真机导入预览已跑通**（手表显示 13.3 GB 可用，未实际写入）；实际写入需连接手表做一次受控导入。
 - **未完成**：本地歌单新建/编辑/排序与歌曲同步状态；M3U 只解析已在本地库中的路径。
+
+## 18. 单窗口整合与文件夹层级（2026-11-27）
+
+- 本机音乐与手表四个视图（全部曲目/歌单/重复/孤儿）在同一个侧栏和内容区；旧 `MainForm` 窗口不再从 UI 打开。
+- 文件夹根列表单击选中、双击进入；文件夹内按“子文件夹 → 音频文件”逐级浏览；根文件夹可在底栏「移出选中文件夹」移出库，不删磁盘文件。
+- 应用图标 `assets/garmin-music.ico`（深红圆角 + 白色双八分音符），构建时嵌入 exe，桌面快捷方式使用同一图标。
+- 手表视图目前只读；v1 的删除歌单/撤销 UI 尚未并回，当前用 CLI `delete-playlist` / `clean`。
+- 验证：78 个离线测试；真机导入预览显示手表可用空间 13.3 GB（未实际写入）；文件夹移出用临时空目录测试通过，未动已有目录。
