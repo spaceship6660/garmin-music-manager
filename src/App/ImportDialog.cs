@@ -87,11 +87,11 @@ namespace GarminMusicManager.App
             _list.Size = new Size(810, 330);
             _list.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
                 | AnchorStyles.Bottom;
-            _list.Columns.Add("状态", 92);
-            _list.Columns.Add("标题", 190);
-            _list.Columns.Add("歌手", 120);
-            _list.Columns.Add("专辑", 140);
-            _list.Columns.Add("大小", 68);
+            _list.Columns.Add("状态", 80);
+            _list.Columns.Add("标题", 180);
+            _list.Columns.Add("歌手", 100);
+            _list.Columns.Add("专辑", 120);
+            _list.Columns.Add("大小", 60);
             _list.Columns.Add("目标 / 原因", 250);
             Controls.Add(_list);
 
