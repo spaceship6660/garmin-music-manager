@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using GarminMusicManager.Core;
@@ -92,6 +93,15 @@ namespace GarminMusicManager.App
         private const int HTBOTTOMLEFT = 16;
         private const int HTBOTTOMRIGHT = 17;
         private const int EM_SETCUEBANNER = 0x1501;
+
+        private static readonly HashSet<string> AudioFileExtensions = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase)
+        {
+            ".mp3", ".m4a", ".mp4", ".m4b", ".aac", ".adts", ".wav", ".flac", ".ogg", ".wma"
+        };
+
+        [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
+        private static extern int StrCmpLogicalW(string x, string y);
 
         [DllImport("user32.dll")]
         private static extern bool ReleaseCapture();
@@ -1308,8 +1318,13 @@ namespace GarminMusicManager.App
         private int CountTracksUnder(string folder)
         {
             int count = 0;
-            foreach (LocalTrack track in _index.Tracks)
-                if (LibraryIndex.IsUnder(track.Path, folder)) count++;
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(folder, "*",
+                    SearchOption.AllDirectories))
+                    if (IsAudioFile(file)) count++;
+            }
+            catch { }
             return count;
         }
 
@@ -2222,7 +2237,162 @@ namespace GarminMusicManager.App
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            await ImportTracksAsync(tracks, SuggestedPlaylistName(), false);
+            bool folderSelection = _list.SelectedItems.Count == 1
+                && (_list.SelectedItems[0].Tag is string
+                    || _list.SelectedItems[0].Tag is LibraryFolder);
+            await ImportTracksAsync(tracks, SuggestedPlaylistName(), folderSelection);
+        }
+
+        private IList<LocalTrack> ResolveFolderTracks(string folder)
+        {
+            List<LocalTrack> result = new List<LocalTrack>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            LibraryFolder watchedRoot = _index.FolderForPath(folder);
+            string folderRoot = watchedRoot != null ? watchedRoot.Root : folder;
+            bool added = false;
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(folder, "*",
+                    SearchOption.AllDirectories))
+                {
+                    if (!IsAudioFile(file)) continue;
+                    try
+                    {
+                        FileAttributes attributes = File.GetAttributes(file);
+                        if ((attributes & FileAttributes.Hidden) == FileAttributes.Hidden) continue;
+                        if ((attributes & FileAttributes.System) == FileAttributes.System) continue;
+                    }
+                    catch { continue; }
+                    string normalized = LibraryIndex.NormalizePath(file);
+                    LocalTrack track = _index.FindTrack(normalized);
+                    if (track == null)
+                    {
+                        track = BuildTrackForFile(normalized, folderRoot);
+                        if (track == null) continue;
+                        _index.Tracks.Add(track);
+                        added = true;
+                    }
+                    if (seen.Add(track.TrackId)) result.Add(track);
+                }
+            }
+            catch { }
+            if (added)
+            {
+                try { _store.Save(_index); }
+                catch { }
+                UpdateSummary();
+            }
+            result.Sort(CompareFolderOrder);
+            return result;
+        }
+
+        private LocalTrack BuildTrackForFile(string path, string folderRoot)
+        {
+            FileInfo info;
+            try
+            {
+                info = new FileInfo(path);
+                if (!info.Exists) return null;
+            }
+            catch { return null; }
+            TagData tags = TagReader.Read(path);
+            bool sniff = AudioSniffer.LooksLikeAudio(path);
+            LocalTrack track = new LocalTrack();
+            track.TrackId = Guid.NewGuid().ToString("N");
+            track.Path = path;
+            track.FolderRoot = folderRoot;
+            track.Size = info.Length;
+            track.MTimeUtcTicks = info.LastWriteTimeUtc.Ticks;
+            track.ContentHash = ComputeFileHash(path);
+            track.AddedAtUtcTicks = DateTime.UtcNow.Ticks;
+            track.LastSeenAtUtcTicks = DateTime.UtcNow.Ticks;
+            if (tags != null)
+            {
+                if (!string.IsNullOrEmpty(tags.Title)) track.Title = tags.Title;
+                if (!string.IsNullOrEmpty(tags.Artist)) track.Artist = tags.Artist;
+                if (!string.IsNullOrEmpty(tags.Album)) track.Album = tags.Album;
+                if (!string.IsNullOrEmpty(tags.AlbumArtist)) track.AlbumArtist = tags.AlbumArtist;
+                if (!string.IsNullOrEmpty(tags.Genre)) track.Genre = tags.Genre;
+                if (tags.TrackNo > 0) track.TrackNo = tags.TrackNo;
+                if (tags.DiscNo > 0) track.DiscNo = tags.DiscNo;
+                if (tags.Year > 0) track.Year = tags.Year;
+                if (tags.DurationTicks > 0) track.DurationTicks = tags.DurationTicks;
+                if (tags.Bitrate > 0) track.Bitrate = tags.Bitrate;
+                if (!string.IsNullOrEmpty(tags.Codec)) track.Codec = tags.Codec;
+                if (tags.Art != null && tags.Art.Length > 0)
+                {
+                    string artKey = _artCache.Save(tags.Art);
+                    if (!string.IsNullOrEmpty(artKey)) track.ArtKey = artKey;
+                }
+            }
+            string name = Path.GetFileNameWithoutExtension(path);
+            string nameTitle = name;
+            string nameArtist = "";
+            int split = name.LastIndexOf(" - ", StringComparison.Ordinal);
+            if (split > 0 && split + 3 < name.Length)
+            {
+                nameTitle = name.Substring(0, split).Trim();
+                nameArtist = name.Substring(split + 3).Trim();
+            }
+            if (string.IsNullOrEmpty(track.Title)) track.Title = nameTitle;
+            if (string.IsNullOrEmpty(track.Artist)) track.Artist = nameArtist;
+            if (string.IsNullOrEmpty(track.Album))
+            {
+                string parent = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(parent)
+                    && !string.Equals(LibraryIndex.NormalizeRoot(parent),
+                        LibraryIndex.NormalizeRoot(folderRoot), StringComparison.OrdinalIgnoreCase))
+                    track.Album = Path.GetFileName(parent);
+            }
+            if (string.IsNullOrEmpty(track.AlbumArtist)) track.AlbumArtist = track.Artist;
+            if (string.IsNullOrEmpty(track.Codec))
+                track.Codec = Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
+            if (!sniff)
+            {
+                track.Status = LocalTrackStatus.Suspicious;
+                track.Error = "文件头不像音频";
+            }
+            else if (tags == null)
+            {
+                track.Status = LocalTrackStatus.Unreadable;
+                track.Error = "标签读取失败";
+            }
+            else
+            {
+                track.Status = LocalTrackStatus.Ok;
+            }
+            return track;
+        }
+
+        private static bool IsAudioFile(string path)
+        {
+            return AudioFileExtensions.Contains(Path.GetExtension(path) ?? "");
+        }
+
+        private static string ComputeFileHash(string path)
+        {
+            try
+            {
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite))
+                using (SHA256 sha = SHA256.Create())
+                    return BitConverter.ToString(sha.ComputeHash(stream))
+                        .Replace("-", "").ToLowerInvariant();
+            }
+            catch { return ""; }
+        }
+
+        private static int CompareFolderOrder(LocalTrack a, LocalTrack b)
+        {
+            int cmp;
+            try
+            {
+                cmp = StrCmpLogicalW(Path.GetFileName(a.Path) ?? "",
+                    Path.GetFileName(b.Path) ?? "");
+            }
+            catch { cmp = 0; }
+            if (cmp != 0) return cmp;
+            return string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase);
         }
 
         private IList<LocalTrack> GetSelectedTracks()
@@ -2248,15 +2418,15 @@ namespace GarminMusicManager.App
                 LibraryFolder folder = row.Tag as LibraryFolder;
                 if (folder != null)
                 {
-                    foreach (LocalTrack item in _index.Tracks)
-                        if (LibraryIndex.IsUnder(item.Path, folder.Root)) AddTrack(tracks, ids, item);
+                    foreach (LocalTrack item in ResolveFolderTracks(folder.Root))
+                        AddTrack(tracks, ids, item);
                     continue;
                 }
                 string folderPath = row.Tag as string;
                 if (folderPath != null)
                 {
-                    foreach (LocalTrack item in _index.Tracks)
-                        if (LibraryIndex.IsUnder(item.Path, folderPath)) AddTrack(tracks, ids, item);
+                    foreach (LocalTrack item in ResolveFolderTracks(folderPath))
+                        AddTrack(tracks, ids, item);
                 }
             }
             return tracks;
@@ -2341,6 +2511,8 @@ namespace GarminMusicManager.App
             {
                 _busy = false;
                 if (_importPlaylistButton != null) _importPlaylistButton.Enabled = true;
+                UpdateSummary();
+                if (!_watchMode) RenderList();
                 UpdateSelectionSummary();
             }
         }
