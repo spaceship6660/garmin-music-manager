@@ -4,6 +4,7 @@ using System.IO;
 using System.Text;
 using System.Web.Script.Serialization;
 using GarminMusicManager.Core;
+using GarminMusicManager.Core.Diagnostics;
 using GarminMusicManager.Core.Garmin;
 using GarminMusicManager.Core.Safety;
 using GarminMusicManager.Core.Scan;
@@ -27,6 +28,9 @@ namespace GarminMusicManager.Cli
             if (args[0] == "create-test-playlist") return CreateTestPlaylist(args);
             if (args[0] == "delete-playlist") return DeletePlaylist(args);
             if (args[0] == "clean") return Clean(args);
+            if (args[0] == "spike-write") return SpikeCommands.Write(args);
+            if (args[0] == "spike-cleanup") return SpikeCommands.Cleanup(args);
+            if (args[0] == "diagnose") return Diagnose();
             PrintUsage();
             return 2;
         }
@@ -507,6 +511,21 @@ namespace GarminMusicManager.Cli
             return 0;
         }
 
+        private static int Diagnose()
+        {
+            DiagnosticReport report = DiagnosticsService.Run(new DefaultDiagnosticProbe());
+            foreach (DiagnosticCheck check in report.Checks)
+            {
+                string tag = check.Status == DiagnosticStatus.Pass ? "PASS"
+                    : check.Status == DiagnosticStatus.Warn ? "WARN" : "FAIL";
+                Console.WriteLine("[" + tag + "] " + check.Name + ": " + check.Message);
+                if (!string.IsNullOrEmpty(check.Fix))
+                    Console.WriteLine("       -> " + check.Fix);
+            }
+            Console.WriteLine("CONCLUSION: " + report.Conclusion);
+            return report.HasFailure ? 18 : 0;
+        }
+
         private static string GetArg(string[] args, string name)
         {
             for (int i = 0; i < args.Length - 1; i++)
@@ -514,13 +533,13 @@ namespace GarminMusicManager.Cli
             return null;
         }
 
-        private static GarminPaths LoadPaths(IWpdSession session)
+        internal static GarminPaths LoadPaths(IWpdSession session)
         {
             WpdEntry xmlEntry = FindEntryByPath(session, "Garmin\\GarminDevice.xml");
             return GarminDeviceXml.Parse(xmlEntry == null ? "" : session.ReadTextFile(xmlEntry.ObjectId));
         }
 
-        private static WpdEntry FindEntryByPath(IWpdSession session, string path)
+        internal static WpdEntry FindEntryByPath(IWpdSession session, string path)
         {
             string key = DevicePaths.Normalize(path);
             foreach (WpdEntry e in session.EnumerateAll())
@@ -528,13 +547,13 @@ namespace GarminMusicManager.Cli
             return null;
         }
 
-        private static WpdEntry FindFolderByPath(IWpdSession session, string path)
+        internal static WpdEntry FindFolderByPath(IWpdSession session, string path)
         {
             WpdEntry entry = FindEntryByPath(session, path);
             return entry != null && entry.IsFolder ? entry : null;
         }
 
-        private static WpdDeviceInfo FindForerunner()
+        internal static WpdDeviceInfo FindForerunner()
         {
             DateTime deadline = DateTime.UtcNow.AddSeconds(15);
             while (DateTime.UtcNow < deadline)
@@ -554,6 +573,9 @@ namespace GarminMusicManager.Cli
             Console.WriteLine("GarminMusicManager create-test-playlist --confirm");
             Console.WriteLine("GarminMusicManager delete-playlist --name <name> --mode playlist|exclusive|all [--confirm]");
             Console.WriteLine("GarminMusicManager clean [--orphans] [--confirm]");
+            Console.WriteLine("GarminMusicManager spike-write --confirm");
+            Console.WriteLine("GarminMusicManager spike-cleanup --confirm");
+            Console.WriteLine("GarminMusicManager diagnose");
         }
     }
 }

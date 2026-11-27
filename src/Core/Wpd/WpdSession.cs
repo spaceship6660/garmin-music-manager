@@ -311,6 +311,65 @@ namespace GarminMusicManager.Core.Wpd
             return created.ObjectId;
         }
 
+        public string CreateFolder(string parentObjectId, string name)
+        {
+            Api.IPortableDeviceValues values = NewValues();
+            SetString(values, WpdKeys.ObjectParentId, parentObjectId);
+            SetString(values, WpdKeys.ObjectName, name);
+            SetString(values, WpdKeys.ObjectOriginalFileName, name);
+            SetGuid(values, WpdKeys.ObjectContentType, WpdContentTypes.Folder);
+            string created = null;
+            _content.CreateObjectWithPropertiesOnly(values, ref created);
+            WpdEntry found = FindChildByName(parentObjectId, name);
+            if (found == null) throw new InvalidOperationException("Created folder not found: " + name);
+            return found.ObjectId;
+        }
+
+        public string WriteFileStream(string parentObjectId, string name, Stream source,
+            long length, Guid contentType, Action<long, long> progress)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (length < 0) throw new ArgumentOutOfRangeException("length");
+            Api.IPortableDeviceValues values = NewValues();
+            SetString(values, WpdKeys.ObjectParentId, parentObjectId);
+            SetString(values, WpdKeys.ObjectName, name);
+            SetString(values, WpdKeys.ObjectOriginalFileName, name);
+            SetULong(values, WpdKeys.ObjectSize, (ulong)length);
+            if (contentType != Guid.Empty) SetGuid(values, WpdKeys.ObjectContentType, contentType);
+
+            uint optimal = 0;
+            string cookie = null;
+            Api.IStream apiStream;
+            _content.CreateObjectWithPropertiesAndData(values, out apiStream, ref optimal, ref cookie);
+            System.Runtime.InteropServices.ComTypes.IStream stream =
+                (System.Runtime.InteropServices.ComTypes.IStream)apiStream;
+            long written = 0;
+            byte[] buffer = new byte[256 * 1024];
+            try
+            {
+                while (written < length)
+                {
+                    int want = (int)Math.Min((long)buffer.Length, length - written);
+                    int read = source.Read(buffer, 0, want);
+                    if (read <= 0)
+                        throw new EndOfStreamException(
+                            "Source ended after " + written + " of " + length + " bytes");
+                    stream.Write(buffer, read, IntPtr.Zero);
+                    written += read;
+                    if (progress != null) progress(written, length);
+                }
+                stream.Commit(0);
+            }
+            finally { Marshal.ReleaseComObject(apiStream); }
+
+            WpdEntry created = FindChildByName(parentObjectId, name);
+            if (created == null) throw new InvalidOperationException("Created file not found: " + name);
+            if (created.Size != (ulong)length)
+                throw new InvalidOperationException(
+                    "Created size mismatch: expected " + length + " actual " + created.Size);
+            return created.ObjectId;
+        }
+
         public void DeleteObject(string objectId)
         {
             IPortableDevicePropVariantCollectionRaw collection =
@@ -352,10 +411,22 @@ namespace GarminMusicManager.Core.Wpd
             free = TryGetULong(values, WpdKeys.StorageFreeSpace);
         }
 
+        private static Api.IPortableDeviceValues NewValues()
+        {
+            return (Api.IPortableDeviceValues)(object)new Types.PortableDeviceValuesClass();
+        }
+
         private static void SetString(Api.IPortableDeviceValues values, Api._tagpropertykey key, string value)
         {
             Api._tagpropertykey local = key;
             values.SetStringValue(ref local, value);
+        }
+
+        private static void SetGuid(Api.IPortableDeviceValues values, Api._tagpropertykey key, Guid value)
+        {
+            Api._tagpropertykey local = key;
+            Guid copy = value;
+            values.SetGuidValue(ref local, ref copy);
         }
 
         private static void SetULong(Api.IPortableDeviceValues values, Api._tagpropertykey key, ulong value)

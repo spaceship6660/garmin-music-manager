@@ -68,13 +68,25 @@ UI 的备份在 `%LOCALAPPDATA%\GarminMusicManager\backups\<timestamp>-<id>\`。
 ```bat
 bin\GarminMusicManager.exe devices
 bin\GarminMusicManager.exe report --out reports\scan.json
+bin\GarminMusicManager.exe diagnose
 ```
+
+`diagnose` 只读检查 Express、WPD/MTP、PnP、WPD 服务、存储读取和写许可，输出 PASS/WARN/FAIL 与修复建议；发现连接故障时退出码为 18。
 
 写路径验证（必须先成功，签发 2 小时写许可）：
 
 ```bat
 bin\GarminMusicManager.exe test-write --confirm
 ```
+
+M0 写入验证（临时对象；验证后**必须**清理）：
+
+```bat
+bin\GarminMusicManager.exe spike-write --confirm
+bin\GarminMusicManager.exe spike-cleanup --confirm
+```
+
+`spike-write` 在 `Music` 下创建 `_gmm_import_spike_<id>` 目录，写入带/不带 Audio 内容类型的两个 WAV，并写 `0:/MUSIC/...` 与 `Music\...` 两种歌单；它只新建自己的对象，不碰现有音乐。`spike-cleanup` 删除所有带这些前缀的对象。
 
 临时测试歌单（创建后**不会**自动删除，供删除流程验证）：
 
@@ -159,6 +171,7 @@ bin\GarminMusicManager.exe clean --orphans --confirm
 - 操作日志已写入 `bin\logs\gmm-20261126.log`。
 - 存储条实测：音乐 5.5 GB / 其他 10.4 GB / 可用 13.0 GB。
 - 2026-11-26 后续：用户通过 UI `all` 模式手动删除了「网易云26-11-20日推30首」（30 首），这是用户主动操作，不是异常；当前设备基线为 **607 曲目 / 8 歌单 / 331 条 / 0 未解析**。该次删除约 2 分钟，促成批量删除/一次复核优化与新进度窗。
+- **2026-11-27 M0 写入验证**：`spike-write` 成功创建目录、两个 WAV（带 Audio 内容类型与不设置内容类型）和两个歌单；两种 WAV 读回字节一致，均可播放。`0:/MUSIC/...` 与 `Music\...` 两种歌单写法都被手表规范化为大写 `0:/MUSIC/...`；拔插后手表可见。`spike-cleanup` 删除 2 文件 / 1 目录 / 2 歌单，基线恢复 **608 曲目 / 8 歌单 / 332 条 / 0 未解析**。本轮只完成写入能力与 spike；本地库、导入、歌单 UI 尚未实现。
 
 ## 退出码
 
@@ -182,6 +195,7 @@ bin\GarminMusicManager.exe clean --orphans --confirm
 | 15 | 写入结果未知（`OUTCOME_UNKNOWN`） |
 | 16 | 无有效写许可（缺失/过期/设备不匹配） |
 | 17 | 备份失败，未执行删除 |
+| 18 | 诊断发现连接故障 |
 
 ## 已知限制
 

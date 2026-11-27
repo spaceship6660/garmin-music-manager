@@ -101,6 +101,11 @@ namespace GarminMusicManager.Core.Safety
                 throw new InvalidOperationException("Write approval expired. Re-run test-write.");
         }
 
+        public static bool Exists()
+        {
+            return File.Exists(ApprovalPath());
+        }
+
         private static string ApprovalPath()
         {
             string dir = Path.Combine(
