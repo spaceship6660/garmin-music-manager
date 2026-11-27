@@ -59,6 +59,7 @@ namespace GarminMusicManager.App
         private UiButton _addPlaylistButton;
         private UiButton _deviceDetailButton;
         private UiButton _folderRemoveButton;
+        private UiButton _clearSelectionButton;
         private Label _selectionLabel;
         private Label _statusLabel;
         private Label _summaryLabel;
@@ -717,7 +718,7 @@ namespace GarminMusicManager.App
 
             FlowLayoutPanel actions = new FlowLayoutPanel();
             actions.Dock = DockStyle.Right;
-            actions.Width = 260;
+            actions.Width = 360;
             actions.FlowDirection = FlowDirection.RightToLeft;
             actions.WrapContents = false;
             actions.BackColor = Theme.Surface;
@@ -770,6 +771,27 @@ namespace GarminMusicManager.App
             _folderRemoveButton.HoverColor = Theme.AccentSoft;
             _folderRemoveButton.Click += delegate { RemoveCurrentFolder(); };
             actions.Controls.Add(_folderRemoveButton);
+
+            _clearSelectionButton = new UiButton();
+            _clearSelectionButton.Text = "取消选择";
+            _clearSelectionButton.Ghost = true;
+            _clearSelectionButton.Width = 76;
+            _clearSelectionButton.Height = 32;
+            _clearSelectionButton.Visible = false;
+            _clearSelectionButton.ForeColor = Theme.Fg3;
+            _clearSelectionButton.HoverColor = Theme.Selection;
+            _clearSelectionButton.Click += delegate
+            {
+                if (_watchMode)
+                {
+                    if (_deviceList != null) _deviceList.ClearSelection();
+                }
+                else
+                {
+                    if (_list != null) _list.ClearSelection();
+                }
+            };
+            actions.Controls.Add(_clearSelectionButton);
 
             return footer;
         }
@@ -1970,6 +1992,11 @@ namespace GarminMusicManager.App
                 _addPlaylistButton.Enabled = false;
                 if (_removeFolderButton != null) _removeFolderButton.Visible = false;
                 if (_folderRemoveButton != null) _folderRemoveButton.Visible = false;
+                if (_clearSelectionButton != null)
+                {
+                    _clearSelectionButton.Visible = deviceCount > 0;
+                    _clearSelectionButton.Enabled = deviceCount > 0;
+                }
                 if (_deviceDetailButton != null)
                 {
                     _deviceDetailButton.Enabled = deviceCount == 1;
@@ -2001,9 +2028,14 @@ namespace GarminMusicManager.App
             {
                 _folderRemoveButton.Visible = folderRootView || folderDetailView;
                 _folderRemoveButton.Enabled = removable;
-                _folderRemoveButton.Text = folderDetailView ? "移出此文件夹" : removeText;
+                _folderRemoveButton.Text = folderDetailView ? "移出监视文件夹" : removeText;
             }
             int count = _list.SelectedCount;
+            if (_clearSelectionButton != null)
+            {
+                _clearSelectionButton.Visible = count > 0;
+                _clearSelectionButton.Enabled = count > 0;
+            }
             if (folderRootView)
                 _selectionLabel.Text = count == 0
                     ? "选中文件夹后可移出；双击进入" : "已选 " + count + " 项";

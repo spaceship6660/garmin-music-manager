@@ -563,6 +563,17 @@ namespace GarminMusicManager.App
             bool shift = (modifiers & Keys.Shift) == Keys.Shift;
             bool control = (modifiers & Keys.Control) == Keys.Control;
             bool onCheck = e.X >= CheckLeft - 2 && e.X <= CheckLeft + 20;
+            if (onCheck)
+            {
+                if (_selected.Contains(index)) _selected.Remove(index);
+                else _selected.Add(index);
+                _anchor = index;
+                _focus = index;
+                _pendingActivate = false;
+                Invalidate();
+                RaiseSelectionChanged();
+                return;
+            }
             if (shift)
             {
                 int from = _anchor >= 0 ? _anchor : index;
