@@ -25,9 +25,13 @@ namespace GarminMusicManager.Core.Import
             result.Skipped = plan.Items.Count - importable.Count;
 
             Dictionary<string, WpdEntry> snapshot = Snapshot(session);
-            WpdEntry root = Find(snapshot, paths.TrackRoot);
-            if (root == null || !root.IsFolder)
-                throw new InvalidOperationException("Media root not found: " + paths.TrackRoot);
+            WpdEntry root = null;
+            if (importable.Count > 0)
+            {
+                root = Find(snapshot, paths.TrackRoot);
+                if (root == null || !root.IsFolder)
+                    throw new InvalidOperationException("Media root not found: " + paths.TrackRoot);
+            }
 
             int index = 0;
             foreach (ImportItem item in importable)
@@ -122,8 +126,43 @@ namespace GarminMusicManager.Core.Import
             if (!result.Cancelled && string.IsNullOrEmpty(result.Error)
                 && plan.Options != null && plan.Options.CreatePlaylist)
             {
-                try { result.PlaylistName = WritePlaylist(session, paths, plan, result); }
-                catch (Exception ex) { result.PlaylistError = ex.Message; }
+                IList<ImportPlaylistPlan> playlists = plan.Playlists;
+                if (playlists == null || playlists.Count == 0)
+                {
+                    ImportPlaylistPlan legacy = new ImportPlaylistPlan();
+                    legacy.Name = plan.Options.PlaylistName;
+                    legacy.Items = plan.Items;
+                    playlists = new List<ImportPlaylistPlan>();
+                    playlists.Add(legacy);
+                }
+                Dictionary<string, string> byTrack;
+                Dictionary<string, string> byHash;
+                BuildPlaylistLookup(plan, result, out byTrack, out byHash);
+                foreach (ImportPlaylistPlan playlist in playlists)
+                {
+                    try
+                    {
+                        int entries;
+                        string fileName = WritePlaylist(session, paths, playlist, byTrack,
+                            byHash, out entries);
+                        if (entries <= 0) continue;
+                        ImportPlaylistOutcome outcome = new ImportPlaylistOutcome();
+                        outcome.Name = fileName;
+                        outcome.Entries = entries;
+                        result.Playlists.Add(outcome);
+                        if (string.IsNullOrEmpty(result.PlaylistName))
+                            result.PlaylistName = fileName;
+                    }
+                    catch (Exception ex)
+                    {
+                        ImportPlaylistOutcome outcome = new ImportPlaylistOutcome();
+                        outcome.Name = playlist.Name;
+                        outcome.Error = ex.Message;
+                        result.Playlists.Add(outcome);
+                        if (string.IsNullOrEmpty(result.PlaylistError))
+                            result.PlaylistError = ex.Message;
+                    }
+                }
             }
 
             if (ledger != null)
@@ -177,9 +216,11 @@ namespace GarminMusicManager.Core.Import
         }
 
         private static string WritePlaylist(IWpdSession session, GarminPaths paths,
-            ImportPlan plan, ImportResult result)
+            ImportPlaylistPlan playlist, IDictionary<string, string> byTrack,
+            IDictionary<string, string> byHash, out int entries)
         {
-            string baseName = SafePlaylistName(plan.Options.PlaylistName);
+            entries = 0;
+            string baseName = SafePlaylistName(playlist.Name);
             if (string.IsNullOrEmpty(baseName)) return "";
             WpdEntry root = WpdLookup.Find(session, paths.PlaylistRoot);
             if (root == null || !root.IsFolder)
@@ -187,21 +228,24 @@ namespace GarminMusicManager.Core.Import
 
             List<string> devicePaths = new List<string>();
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (ImportItem item in plan.Items)
+            foreach (ImportItem item in playlist.Items)
             {
+                if (item == null || item.Local == null) continue;
                 string path = null;
-                if (item.Status == ImportItemStatus.AlreadyOnDevice)
+                if (item.Status == ImportItemStatus.AlreadyOnDevice
+                    || item.Status == ImportItemStatus.Conflict
+                    || item.Status == ImportItemStatus.SuspectedAlready)
                 {
                     path = item.ExistingPath;
                 }
-                else if (item.Status == ImportItemStatus.New)
+                else if (item.Status == ImportItemStatus.New
+                    || item.Status == ImportItemStatus.Duplicate)
                 {
-                    foreach (ImportOutcome outcome in result.Outcomes)
-                        if (ReferenceEquals(outcome.Item, item) && outcome.Success)
-                        {
-                            path = outcome.DevicePath;
-                            break;
-                        }
+                    if (!string.IsNullOrEmpty(item.Local.TrackId))
+                        byTrack.TryGetValue(item.Local.TrackId, out path);
+                    if (string.IsNullOrEmpty(path)
+                        && !string.IsNullOrEmpty(item.Local.ContentHash))
+                        byHash.TryGetValue(item.Local.ContentHash, out path);
                 }
                 if (string.IsNullOrEmpty(path)) continue;
                 string key = Normalize(path);
@@ -230,7 +274,41 @@ namespace GarminMusicManager.Core.Import
                 actual.Add(Normalize(entry.Path));
             if (!expected.IsSubsetOf(actual))
                 throw new InvalidOperationException("Playlist verification failed: " + fileName);
+            entries = devicePaths.Count;
             return fileName;
+        }
+
+        private static void BuildPlaylistLookup(ImportPlan plan, ImportResult result,
+            out Dictionary<string, string> byTrack, out Dictionary<string, string> byHash)
+        {
+            byTrack = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            byHash = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<ImportItem, string> imported = new Dictionary<ImportItem, string>();
+            foreach (ImportOutcome outcome in result.Outcomes)
+                if (outcome.Success && outcome.Item != null)
+                    imported[outcome.Item] = outcome.DevicePath;
+            foreach (ImportItem item in plan.Items)
+            {
+                if (item == null || item.Local == null) continue;
+                string path = null;
+                if (item.Status == ImportItemStatus.AlreadyOnDevice
+                    || item.Status == ImportItemStatus.Conflict
+                    || item.Status == ImportItemStatus.SuspectedAlready)
+                {
+                    path = item.ExistingPath;
+                }
+                else if (item.Status == ImportItemStatus.New)
+                {
+                    imported.TryGetValue(item, out path);
+                }
+                if (string.IsNullOrEmpty(path)) continue;
+                if (!string.IsNullOrEmpty(item.Local.TrackId))
+                    if (!byTrack.ContainsKey(item.Local.TrackId))
+                        byTrack[item.Local.TrackId] = path;
+                if (!string.IsNullOrEmpty(item.Local.ContentHash))
+                    if (!byHash.ContainsKey(item.Local.ContentHash))
+                        byHash[item.Local.ContentHash] = path;
+            }
         }
 
         private static void TryCleanup(IWpdSession session, string path)

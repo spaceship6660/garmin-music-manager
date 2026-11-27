@@ -48,10 +48,50 @@ namespace GarminMusicManager.Core.Import
         }
     }
 
+    public sealed class ImportPlaylistGroup
+    {
+        public string Name { get; set; }
+        public string Root { get; set; }
+        public List<LocalTrack> Tracks { get; set; }
+
+        public ImportPlaylistGroup()
+        {
+            Name = "";
+            Root = "";
+            Tracks = new List<LocalTrack>();
+        }
+    }
+
+    public sealed class ImportPlaylistPlan
+    {
+        public string Name { get; set; }
+        public List<ImportItem> Items { get; set; }
+
+        public ImportPlaylistPlan()
+        {
+            Name = "";
+            Items = new List<ImportItem>();
+        }
+    }
+
+    public sealed class ImportPlaylistOutcome
+    {
+        public string Name { get; set; }
+        public int Entries { get; set; }
+        public string Error { get; set; }
+
+        public ImportPlaylistOutcome()
+        {
+            Name = "";
+            Error = "";
+        }
+    }
+
     public sealed class ImportPlan
     {
         public List<ImportItem> Items { get; set; }
         public ImportOptions Options { get; set; }
+        public List<ImportPlaylistPlan> Playlists { get; set; }
         public ulong FreeSpace { get; set; }
         public long NewBytes { get; set; }
         public bool HasSpace { get; set; }
@@ -60,6 +100,7 @@ namespace GarminMusicManager.Core.Import
         {
             Items = new List<ImportItem>();
             Options = new ImportOptions();
+            Playlists = new List<ImportPlaylistPlan>();
             HasSpace = true;
         }
 
@@ -79,6 +120,22 @@ namespace GarminMusicManager.Core.Import
                 foreach (ImportItem item in Items)
                     if (item.Status == ImportItemStatus.New) list.Add(item);
                 return list;
+            }
+        }
+
+        public int PlaylistEligibleCount
+        {
+            get
+            {
+                int count = 0;
+                foreach (ImportItem item in Items)
+                    if (item.Status == ImportItemStatus.New
+                        || item.Status == ImportItemStatus.AlreadyOnDevice
+                        || item.Status == ImportItemStatus.Conflict
+                        || item.Status == ImportItemStatus.SuspectedAlready
+                        || item.Status == ImportItemStatus.Duplicate)
+                        count++;
+                return count;
             }
         }
     }
@@ -121,6 +178,7 @@ namespace GarminMusicManager.Core.Import
         public bool Cancelled { get; set; }
         public string PlaylistName { get; set; }
         public string PlaylistError { get; set; }
+        public List<ImportPlaylistOutcome> Playlists { get; set; }
         public string Error { get; set; }
 
         public ImportResult()
@@ -128,6 +186,7 @@ namespace GarminMusicManager.Core.Import
             Outcomes = new List<ImportOutcome>();
             PlaylistName = "";
             PlaylistError = "";
+            Playlists = new List<ImportPlaylistOutcome>();
             Error = "";
         }
     }

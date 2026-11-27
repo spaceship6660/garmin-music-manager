@@ -60,6 +60,8 @@ namespace GarminMusicManager.App
         private UiButton _importPlaylistButton;
         private UiButton _addPlaylistButton;
         private UiButton _deviceDetailButton;
+        private UiButton _deletePlaylistButton;
+        private UiButton _undoDeleteButton;
         private UiButton _folderRemoveButton;
         private UiButton _clearSelectionButton;
         private Label _selectionLabel;
@@ -82,6 +84,7 @@ namespace GarminMusicManager.App
         private bool _autoScanRunning;
         private DateTime _lastAutoScanUtc;
         private int _indexVersion;
+        private UndoRecord _lastUndo;
 
         private NavButton _navRecent;
         private NavButton _navSongs;
@@ -752,7 +755,7 @@ namespace GarminMusicManager.App
 
             FlowLayoutPanel actions = new FlowLayoutPanel();
             actions.Dock = DockStyle.Right;
-            actions.Width = 360;
+            actions.Width = 520;
             actions.FlowDirection = FlowDirection.RightToLeft;
             actions.WrapContents = false;
             actions.BackColor = Theme.Surface;
@@ -793,6 +796,30 @@ namespace GarminMusicManager.App
                 if (selected.Count == 1) OpenDeviceDetail(selected[0].Tag);
             };
             actions.Controls.Add(_deviceDetailButton);
+
+            _deletePlaylistButton = new UiButton();
+            _deletePlaylistButton.Text = "删除歌单…";
+            _deletePlaylistButton.Ghost = true;
+            _deletePlaylistButton.Width = 100;
+            _deletePlaylistButton.Height = 32;
+            _deletePlaylistButton.Enabled = false;
+            _deletePlaylistButton.Visible = false;
+            _deletePlaylistButton.ForeColor = Theme.Danger;
+            _deletePlaylistButton.HoverColor = Theme.AccentSoft;
+            _deletePlaylistButton.Click += async delegate { await DeleteSelectedPlaylistAsync(); };
+            actions.Controls.Add(_deletePlaylistButton);
+
+            _undoDeleteButton = new UiButton();
+            _undoDeleteButton.Text = "撤销上次删除";
+            _undoDeleteButton.Ghost = true;
+            _undoDeleteButton.Width = 110;
+            _undoDeleteButton.Height = 32;
+            _undoDeleteButton.Enabled = false;
+            _undoDeleteButton.Visible = false;
+            _undoDeleteButton.ForeColor = Theme.AccentDark;
+            _undoDeleteButton.HoverColor = Theme.AccentSoft;
+            _undoDeleteButton.Click += async delegate { await UndoLastDeleteAsync(_lastUndo); };
+            actions.Controls.Add(_undoDeleteButton);
 
             _folderRemoveButton = new UiButton();
             _folderRemoveButton.Text = "移出选中文件夹";
@@ -957,7 +984,7 @@ namespace GarminMusicManager.App
             else if (_deviceView == DeviceView.Orphans)
             {
                 _deviceList.SetColumns("时长", "大小", "引用", 72, 84, 64);
-                _deviceList.ActivateOnClick = true;
+                _deviceList.ActivateOnClick = false;
                 foreach (TrackInfo track in report.Orphans)
                     if (MatchDeviceTrack(track)) rows.Add(MakeDeviceTrackRow(track));
                 _title.Text = "孤儿曲目";
@@ -969,7 +996,7 @@ namespace GarminMusicManager.App
             else if (_deviceView == DeviceView.Playlists)
             {
                 _deviceList.SetColumns("曲目", "总时长", "缺失", 72, 90, 64);
-                _deviceList.ActivateOnClick = true;
+                _deviceList.ActivateOnClick = false;
                 foreach (PlaylistInfo playlist in report.Playlists)
                     if (MatchDevicePlaylist(playlist)) rows.Add(MakeDevicePlaylistRow(playlist));
                 _title.Text = "手表歌单";
@@ -981,7 +1008,7 @@ namespace GarminMusicManager.App
             else
             {
                 _deviceList.SetColumns("组内", "可省", "状态", 68, 88, 84);
-                _deviceList.ActivateOnClick = true;
+                _deviceList.ActivateOnClick = false;
                 foreach (DuplicateGroup group in report.Duplicates)
                     if (MatchDeviceDuplicate(group)) rows.Add(MakeDeviceDuplicateRow(group));
                 _title.Text = "重复曲目";
@@ -1197,6 +1224,495 @@ namespace GarminMusicManager.App
             return null;
         }
 
+        private async Task DeleteSelectedPlaylistAsync()
+        {
+            if (_busy || _deviceBusy) return;
+            if (_deviceList == null || _deviceList.SelectedCount != 1) return;
+            PlaylistInfo playlist = _deviceList.SelectedItems[0].Tag as PlaylistInfo;
+            if (playlist == null) return;
+            DeviceSnapshot snapshot = _deviceSnapshot;
+            if (snapshot == null || snapshot.Report == null || snapshot.Paths == null) return;
+            if (!snapshot.HasApproval)
+            {
+                DialogResult answer = MessageBox.Show(this,
+                    "还没有写入许可。需要创建并删除一个临时歌单来验证写入，继续？",
+                    "写入验证", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (answer != DialogResult.Yes) return;
+                if (!await VerifyWriteAsync(snapshot)) return;
+            }
+
+            PlaylistIndex index = _deviceIndex ?? PlaylistIndex.Build(snapshot.Report.Playlists);
+            int exclusiveCount = 0;
+            int allCount = 0;
+            int sharedCount = 0;
+            int rewriteCount = 0;
+            bool exclusiveAvailable = snapshot.Report.ReferenceResolutionComplete;
+            bool allAvailable = exclusiveAvailable;
+            string allBlocked = "";
+            try
+            {
+                exclusiveCount = index.GetExclusiveTracks(playlist.File.Path).Count;
+                allCount = index.GetReferencedTracks(playlist.File.Path).Count;
+                if (allAvailable)
+                {
+                    DeletePlan allPlan = PlaylistDeleteService.BuildPlan(snapshot.Report, index,
+                        snapshot.Paths, playlist.File.Path, DeleteMode.AllTracks);
+                    sharedCount = allPlan.SharedTrackPaths.Count;
+                    rewriteCount = allPlan.Rewrites.Count;
+                }
+            }
+            catch (Exception ex)
+            {
+                allAvailable = false;
+                allBlocked = "当前歌单不能使用此模式：" + ex.Message;
+            }
+
+            DeleteMode mode;
+            using (DeletePlaylistDialog dialog = new DeletePlaylistDialog(playlist.Name,
+                playlist.File.Path, playlist.Entries.Count, exclusiveCount, allCount,
+                sharedCount, rewriteCount, exclusiveAvailable, allAvailable, allBlocked))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                mode = dialog.SelectedMode;
+            }
+
+            DeletePlan preview;
+            try
+            {
+                preview = PlaylistDeleteService.BuildPlan(snapshot.Report, index, snapshot.Paths,
+                    playlist.File.Path, mode);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "无法生成删除计划：\n" + ex.Message, "未执行删除",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            await ExecuteDeletePlaylistAsync(playlist, mode, preview, snapshot);
+        }
+
+        private async Task ExecuteDeletePlaylistAsync(PlaylistInfo playlist, DeleteMode mode,
+            DeletePlan preview, DeviceSnapshot snapshot)
+        {
+            if (_busy || _deviceBusy) return;
+            _busy = true;
+            UpdateSelectionSummary();
+            DeleteWorkerResult result = null;
+            try
+            {
+                using (BusyDialog busy = new BusyDialog("正在删除歌单", "请勿操作其他文件或拔出手表"))
+                {
+                    busy.Shown += async delegate
+                    {
+                        try
+                        {
+                            result = await Task.Run((Func<DeleteWorkerResult>)delegate
+                            {
+                                return ExecuteDeleteWorker(playlist, mode, preview, snapshot,
+                                    busy.Report);
+                            });
+                        }
+                        catch (Exception ex)
+                        {
+                            result = DeleteWorkerResult.Failure("删除失败：" + ex.Message, null);
+                        }
+                        finally { busy.Finish(); }
+                    };
+                    busy.ShowDialog(this);
+                }
+            }
+            finally
+            {
+                _busy = false;
+                UpdateSelectionSummary();
+            }
+            if (result == null) result = DeleteWorkerResult.Failure("删除未完成。", null);
+            if (!string.IsNullOrEmpty(result.BackupPath))
+            {
+                PruneUiBackups(result.BackupPath);
+                _lastUndo = result.Success && result.Undo != null ? result.Undo : null;
+            }
+            SetStatus(result.StatusText, result.Success ? Theme.Green : Theme.Danger);
+            string heading = result.Success
+                ? (result.DeletedTracks > 0 ? "已删除歌单和曲目" : "歌单已删除")
+                : "删除未完成";
+            string detail;
+            if (result.Success)
+            {
+                detail = result.DeletedTracks > 0
+                    ? "已删除 " + result.DeletedTracks + " 首曲目。音频未纳入备份，无法撤销。"
+                    : "曲目未删除，歌单原始内容已备份，可以撤销。";
+                if (result.Rewrites > 0)
+                    detail += "\n已重写 " + result.Rewrites + " 个共享歌单。";
+            }
+            else
+            {
+                detail = result.StatusText;
+            }
+            bool canUndo = result.Success && result.Undo != null;
+            bool undoRequested = false;
+            using (DeleteResultDialog dialog = new DeleteResultDialog(heading, detail,
+                result.BackupPath, canUndo))
+            {
+                dialog.ShowDialog(this);
+                undoRequested = dialog.UndoRequested && canUndo;
+            }
+            if (undoRequested) await UndoLastDeleteAsync(result.Undo);
+            else await RefreshDeviceAsync();
+            UpdateSelectionSummary();
+        }
+
+        private DeleteWorkerResult ExecuteDeleteWorker(PlaylistInfo playlist, DeleteMode mode,
+            DeletePlan preview, DeviceSnapshot snapshot, Action<string, int, int> progress)
+        {
+            string backupPath = null;
+            bool locked = false;
+            try
+            {
+                Preflight.AcquireSingleInstance();
+                locked = true;
+                Preflight.RefuseIfExpressRunning();
+                if (progress != null) progress("正在扫描手表并复核删除范围…", 0, 0);
+
+                using (WpdSession session = new WpdSession())
+                {
+                    session.Open(snapshot.PnpId);
+                    if (!string.Equals(session.StorageObjectId, snapshot.StorageObjectId,
+                        StringComparison.OrdinalIgnoreCase))
+                        return DeleteWorkerResult.Failure(
+                            "存储对象已变化，请重新扫描后再试。未执行删除。", null);
+                    GarminPaths paths = GarminDeviceXml.Parse(session.ReadDeviceXml());
+                    if (!paths.RootTrusted)
+                        return DeleteWorkerResult.Failure("媒体根不可信，未执行删除。", null);
+                    ScanReport report = DeviceScanner.Scan(session, paths);
+                    PlaylistInfo target = FindPlaylistByPath(report, playlist.File.Path);
+                    if (target == null)
+                        return DeleteWorkerResult.Failure("歌单已不存在，未执行删除。", null);
+                    if (mode != DeleteMode.PlaylistOnly && !report.ReferenceResolutionComplete)
+                        return DeleteWorkerResult.Failure("引用解析不完整，未执行删除。", null);
+                    PlaylistIndex index = PlaylistIndex.Build(report.Playlists);
+                    DeletePlan plan = PlaylistDeleteService.BuildPlan(report, index, paths,
+                        target.File.Path, mode);
+                    if (!PlansMatch(preview, plan))
+                        return DeleteWorkerResult.Failure(
+                            "歌单或引用关系已变化，请重新扫描后再试。未执行删除。", null);
+
+                    WriteApprovalStore.Require(snapshot.PnpId, session.StorageObjectId);
+                    if (progress != null) progress("正在备份全部歌单…", 0, 0);
+                    string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
+                        + Guid.NewGuid().ToString("N").Substring(0, 6);
+                    backupPath = Path.Combine(UiBackupRoot(), stamp);
+                    BackupService backup = new BackupService(backupPath);
+                    backup.BackupPlaylists(session, report.Playlists);
+                    backup.WritePlan(plan);
+
+                    DeleteResult result;
+                    try
+                    {
+                        result = PlaylistDeleteService.Execute(plan, report, session, paths, progress);
+                    }
+                    catch (Exception ex)
+                    {
+                        backup.WriteResult("DELETE_FAILED: " + ex.Message);
+                        OperationLog.Write("ui-delete-playlist", snapshot.Name,
+                            "playlist=" + plan.PlaylistPath + " mode=" + mode,
+                            "DELETE_FAILED: " + ex.Message);
+                        return DeleteWorkerResult.Failure("删除失败：" + ex.Message, backupPath);
+                    }
+                    backup.WriteResult(result);
+                    string outcome = "playlist=" + plan.PlaylistPath
+                        + " tracks=" + result.DeletedTracks
+                        + " failed=" + result.FailedTracks.Count;
+                    OperationLog.Write("ui-delete-playlist", snapshot.Name, outcome,
+                        result.FailedTracks.Count > 0 ? "PARTIAL" : "DELETED");
+                    if (result.FailedTracks.Count > 0)
+                        return DeleteWorkerResult.Failure(
+                            "部分曲目删除失败，目标歌单已保留。失败 "
+                            + result.FailedTracks.Count + " 首。", backupPath);
+
+                    UndoRecord undo = null;
+                    if (result.DeletedTracks == 0)
+                    {
+                        undo = new UndoRecord();
+                        undo.PlaylistPath = plan.PlaylistPath;
+                        undo.ParentPath = Path.GetDirectoryName(
+                            plan.PlaylistPath.Replace('/', '\\'));
+                        undo.OriginalText = target.OriginalText ?? "";
+                        undo.PnpId = snapshot.PnpId;
+                        undo.StorageObjectId = session.StorageObjectId;
+                        undo.DeviceName = snapshot.Name;
+                        undo.BackupPath = backupPath;
+                    }
+                    DeleteWorkerResult success = new DeleteWorkerResult();
+                    success.Success = true;
+                    success.PlaylistPath = plan.PlaylistPath;
+                    success.DeletedTracks = result.DeletedTracks;
+                    success.Rewrites = plan.Rewrites.Count;
+                    success.BackupPath = backupPath;
+                    success.Undo = undo;
+                    success.StatusText = result.DeletedTracks > 0
+                        ? "已删除歌单和 " + result.DeletedTracks + " 首曲目"
+                        : "歌单已删除（曲目保留）";
+                    return success;
+                }
+            }
+            catch (Exception ex)
+            {
+                return DeleteWorkerResult.Failure("删除失败：" + ex.Message, backupPath);
+            }
+            finally
+            {
+                if (locked) Preflight.ReleaseSingleInstance();
+            }
+        }
+
+        private async Task UndoLastDeleteAsync(UndoRecord undo)
+        {
+            if (undo == null || _busy || _deviceBusy) return;
+            if (_deviceSnapshot == null
+                || !string.Equals(undo.PnpId, _deviceSnapshot.PnpId,
+                    StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(undo.StorageObjectId, _deviceSnapshot.StorageObjectId,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                MessageBox.Show(this, "请先连接并扫描原手表后再撤销。", "无法撤销",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (!_deviceSnapshot.HasApproval)
+            {
+                DialogResult answer = MessageBox.Show(this,
+                    "撤销需要写入许可。创建并删除一个临时歌单来验证写入，继续？",
+                    "写入验证", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (answer != DialogResult.Yes) return;
+                if (!await VerifyWriteAsync(_deviceSnapshot)) return;
+            }
+
+            _busy = true;
+            UpdateSelectionSummary();
+            string error = null;
+            using (BusyDialog busy = new BusyDialog("正在撤销删除", "请勿操作其他文件或拔出手表"))
+            {
+                busy.Shown += async delegate
+                {
+                    try
+                    {
+                        await Task.Run((Action)delegate
+                        {
+                            bool locked = false;
+                            try
+                            {
+                                busy.Report("正在打开手表…", 0, 0);
+                                Preflight.AcquireSingleInstance();
+                                locked = true;
+                                Preflight.RefuseIfExpressRunning();
+                                using (WpdSession session = new WpdSession())
+                                {
+                                    session.Open(undo.PnpId);
+                                    if (!string.Equals(session.StorageObjectId,
+                                        undo.StorageObjectId, StringComparison.OrdinalIgnoreCase))
+                                        throw new InvalidOperationException(
+                                            "设备存储已变化，无法撤销。");
+                                    WriteApprovalStore.Require(undo.PnpId,
+                                        session.StorageObjectId);
+                                    GarminPaths paths = GarminDeviceXml.Parse(
+                                        session.ReadDeviceXml());
+                                    if (!paths.RootTrusted)
+                                        throw new InvalidOperationException(
+                                            "媒体根不可信，无法撤销。");
+                                    paths.WriteGuard.ThrowIfNotAllowed(undo.PlaylistPath);
+                                    WpdEntry existing = FindDeviceEntry(session, undo.PlaylistPath);
+                                    if (existing != null)
+                                        throw new InvalidOperationException(
+                                            "同名歌单已存在，未覆盖。");
+                                    string parentPath = undo.ParentPath;
+                                    if (string.IsNullOrEmpty(parentPath))
+                                        parentPath = paths.PlaylistRoot;
+                                    WpdEntry parent = FindDeviceFolder(session, parentPath);
+                                    if (parent == null)
+                                        throw new InvalidOperationException(
+                                            "歌单目录不存在，无法撤销。");
+                                    string name = Path.GetFileName(
+                                        undo.PlaylistPath.Replace('/', '\\'));
+
+                                    busy.Report("正在写回歌单…", 0, 0);
+                                    session.WriteTextFile(parent.ObjectId, name,
+                                        undo.OriginalText);
+                                    busy.Report("正在复核…", 0, 0);
+                                    WpdEntry restored = FindDeviceEntry(session,
+                                        undo.PlaylistPath);
+                                    if (restored == null || !PlaylistMatches(
+                                        undo.OriginalText,
+                                        session.ReadTextFile(restored.ObjectId)))
+                                        throw new InvalidOperationException(
+                                            "撤销写入校验失败。");
+                                    OperationLog.Write("ui-undo-delete", undo.DeviceName,
+                                        "restore=" + undo.PlaylistPath, "UNDO_OK");
+                                }
+                            }
+                            finally
+                            {
+                                if (locked) Preflight.ReleaseSingleInstance();
+                            }
+                        });
+                        PruneUiBackups(null);
+                        _lastUndo = null;
+                        SetStatus("已撤销删除 · 歌单已恢复", Theme.Green);
+                    }
+                    catch (Exception ex)
+                    {
+                        error = ex.Message;
+                        SetStatus("撤销失败：" + ex.Message, Theme.Danger);
+                        OperationLog.Write("ui-undo-delete", undo.DeviceName,
+                            "restore=" + undo.PlaylistPath, "UNDO_FAILED: " + ex.Message);
+                    }
+                    finally { busy.Finish(); }
+                };
+                busy.ShowDialog(this);
+            }
+            _busy = false;
+            await RefreshDeviceAsync();
+            UpdateSelectionSummary();
+            if (error != null)
+                MessageBox.Show(this, "撤销失败：\n" + error, "未恢复歌单",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        private async Task RefreshDeviceAsync()
+        {
+            if (_deviceBusy) return;
+            _deviceSnapshot = null;
+            _deviceIndex = null;
+            await ShowDeviceViewAsync(_deviceView);
+        }
+
+        private static bool PlansMatch(DeletePlan left, DeletePlan right)
+        {
+            if (left.Mode != right.Mode) return false;
+            if (!string.Equals(DevicePaths.Normalize(left.PlaylistPath),
+                DevicePaths.Normalize(right.PlaylistPath), StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!string.Equals(left.PlaylistObjectId, right.PlaylistObjectId,
+                StringComparison.Ordinal)) return false;
+            if (!SameSet(left.TrackPaths, right.TrackPaths)) return false;
+            if (!SameSet(left.SharedTrackPaths, right.SharedTrackPaths)) return false;
+            if (left.Rewrites.Count != right.Rewrites.Count) return false;
+            foreach (PlaylistRewrite rewrite in left.Rewrites)
+            {
+                bool found = false;
+                foreach (PlaylistRewrite other in right.Rewrites)
+                    if (string.Equals(DevicePaths.Normalize(rewrite.PlaylistPath),
+                        DevicePaths.Normalize(other.PlaylistPath),
+                        StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(rewrite.ObjectId, other.ObjectId,
+                            StringComparison.Ordinal))
+                    {
+                        found = true;
+                        break;
+                    }
+                if (!found) return false;
+            }
+            return true;
+        }
+
+        private static bool SameSet(IList<string> left, IList<string> right)
+        {
+            if (left.Count != right.Count) return false;
+            Dictionary<string, int> map = new Dictionary<string, int>(
+                StringComparer.OrdinalIgnoreCase);
+            foreach (string value in left)
+            {
+                string key = DevicePaths.Normalize(value);
+                int count;
+                map.TryGetValue(key, out count);
+                map[key] = count + 1;
+            }
+            foreach (string value in right)
+            {
+                string key = DevicePaths.Normalize(value);
+                int count;
+                if (!map.TryGetValue(key, out count) || count == 0) return false;
+                map[key] = count - 1;
+            }
+            return true;
+        }
+
+        private static bool PlaylistMatches(string expected, string actual)
+        {
+            try
+            {
+                IList<PlaylistEntry> left = M3uCodec.Parse(expected ?? "", "");
+                IList<PlaylistEntry> right = M3uCodec.Parse(actual ?? "", "");
+                if (left.Count != right.Count) return false;
+                for (int i = 0; i < left.Count; i++)
+                    if (!string.Equals(DevicePaths.Normalize(left[i].Path),
+                        DevicePaths.Normalize(right[i].Path),
+                        StringComparison.OrdinalIgnoreCase))
+                        return false;
+                return true;
+            }
+            catch
+            {
+                return string.Equals(expected ?? "", actual ?? "", StringComparison.Ordinal);
+            }
+        }
+
+        private static PlaylistInfo FindPlaylistByPath(ScanReport report, string path)
+        {
+            string key = DevicePaths.Normalize(path);
+            foreach (PlaylistInfo playlist in report.Playlists)
+                if (string.Equals(DevicePaths.Normalize(playlist.File.Path), key,
+                    StringComparison.OrdinalIgnoreCase)) return playlist;
+            return null;
+        }
+
+        private static WpdEntry FindDeviceEntry(IWpdSession session, string path)
+        {
+            string key = DevicePaths.Normalize(path);
+            foreach (WpdEntry entry in session.EnumerateAll())
+                if (string.Equals(DevicePaths.Normalize(entry.Path), key,
+                    StringComparison.OrdinalIgnoreCase)) return entry;
+            return null;
+        }
+
+        private static WpdEntry FindDeviceFolder(IWpdSession session, string path)
+        {
+            WpdEntry entry = FindDeviceEntry(session, path);
+            return entry != null && entry.IsFolder ? entry : null;
+        }
+
+        private static string UiBackupRoot()
+        {
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "GarminMusicManager", "backups");
+        }
+
+        private static void PruneUiBackups(string keepPath)
+        {
+            try
+            {
+                string root = Path.GetFullPath(UiBackupRoot());
+                if (!Directory.Exists(root)) return;
+                string keep = null;
+                if (!string.IsNullOrEmpty(keepPath))
+                {
+                    keep = Path.GetFullPath(keepPath);
+                    if (!keep.StartsWith(root + Path.DirectorySeparatorChar,
+                        StringComparison.OrdinalIgnoreCase))
+                        keep = null;
+                }
+                foreach (string dir in Directory.GetDirectories(root))
+                {
+                    if (keep != null && string.Equals(Path.GetFullPath(dir), keep,
+                        StringComparison.OrdinalIgnoreCase)) continue;
+                    try { Directory.Delete(dir, true); }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
         private static int CountDanglingDevice(PlaylistInfo playlist)
         {
             int count = 0;
@@ -1287,7 +1803,6 @@ namespace GarminMusicManager.App
             row.CoverColor = Theme.Fg4;
             row.Status = "文件夹";
             row.StatusColor = Theme.Fg3;
-            row.ActivateOnClick = true;
             row.Cells = new string[] { row.Title, "文件夹", count + " 首", "", "", "文件夹" };
             return row;
         }
@@ -1436,9 +1951,7 @@ namespace GarminMusicManager.App
                 _importPlaylistButton.Visible = string.IsNullOrEmpty(_detailType)
                     && _view == LocalView.Playlists;
             _groupBox.Visible = _detailType == null && _view == LocalView.Songs;
-            _list.ActivateOnClick = string.IsNullOrEmpty(_detailType)
-                && (_view == LocalView.Albums || _view == LocalView.Artists
-                    || _view == LocalView.Folders || _view == LocalView.Playlists);
+            _list.ActivateOnClick = false;
             int titleLeft = _backButton.Visible ? 34 : 0;
             _title.Location = new Point(titleLeft, 0);
             _subtitle.Location = new Point(titleLeft + 1, 32);
@@ -2041,9 +2554,29 @@ namespace GarminMusicManager.App
                     _deviceDetailButton.Enabled = deviceCount == 1;
                     _deviceDetailButton.Visible = true;
                 }
+                bool selectedPlaylist = deviceCount == 1 && _deviceList != null
+                    && _deviceList.SelectedItems[0].Tag is PlaylistInfo;
+                if (_deletePlaylistButton != null)
+                {
+                    _deletePlaylistButton.Visible = _deviceView == DeviceView.Playlists
+                        && _deviceSnapshot != null;
+                    _deletePlaylistButton.Enabled = selectedPlaylist && !_busy && !_deviceBusy;
+                }
+                if (_undoDeleteButton != null)
+                {
+                    bool canUndo = _lastUndo != null && _deviceSnapshot != null
+                        && string.Equals(_lastUndo.PnpId, _deviceSnapshot.PnpId,
+                            StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(_lastUndo.StorageObjectId,
+                            _deviceSnapshot.StorageObjectId, StringComparison.OrdinalIgnoreCase);
+                    _undoDeleteButton.Visible = canUndo;
+                    _undoDeleteButton.Enabled = canUndo && !_busy && !_deviceBusy;
+                }
                 return;
             }
             if (_deviceDetailButton != null) _deviceDetailButton.Visible = false;
+            if (_deletePlaylistButton != null) _deletePlaylistButton.Visible = false;
+            if (_undoDeleteButton != null) _undoDeleteButton.Visible = false;
             bool removable = false;
             string removeText = "移出选中文件夹";
             if (_detailType == "folder" && IsWatchedRoot(_detailFolder))
@@ -2081,7 +2614,7 @@ namespace GarminMusicManager.App
             else
                 _selectionLabel.Text = count == 0 ? "未选择歌曲" : "已选 " + count + " 首";
             _importButton.Enabled = count > 0 && !_busy;
-            _importButton.Visible = !folderRootView;
+            _importButton.Visible = true;
             _addPlaylistButton.Enabled = false;
             _addPlaylistButton.Visible = !folderRootView && !folderDetailView;
         }
@@ -2093,7 +2626,20 @@ namespace GarminMusicManager.App
 
         private void SetStatus(string text)
         {
-            if (_statusLabel != null) _statusLabel.Text = text;
+            if (_statusLabel != null)
+            {
+                _statusLabel.Text = text;
+                _statusLabel.ForeColor = Theme.Fg3;
+            }
+        }
+
+        private void SetStatus(string text, Color color)
+        {
+            if (_statusLabel != null)
+            {
+                _statusLabel.Text = text;
+                _statusLabel.ForeColor = color;
+            }
         }
 
         private void UpdateSummary()
@@ -2435,10 +2981,25 @@ namespace GarminMusicManager.App
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            bool folderSelection = _list.SelectedItems.Count == 1
-                && (_list.SelectedItems[0].Tag is string
-                    || _list.SelectedItems[0].Tag is LibraryFolder);
-            await ImportTracksAsync(tracks, SuggestedPlaylistName(), folderSelection);
+            List<ImportPlaylistGroup> groups = new List<ImportPlaylistGroup>();
+            int folderRows = 0;
+            foreach (LibraryListRow row in _list.SelectedItems)
+            {
+                LibraryFolder folder = row.Tag as LibraryFolder;
+                string folderPath = row.Tag as string;
+                if (folder == null && folderPath == null) continue;
+                folderRows++;
+                string root = folder != null ? folder.Root : folderPath;
+                ImportPlaylistGroup group = new ImportPlaylistGroup();
+                group.Root = root;
+                group.Name = FolderDisplayName(root);
+                foreach (LocalTrack track in ResolveFolderTracks(root))
+                    group.Tracks.Add(track);
+                groups.Add(group);
+            }
+            bool folderSelection = folderRows > 0 && folderRows == _list.SelectedItems.Count;
+            await ImportTracksAsync(tracks, SuggestedPlaylistName(groups, folderSelection),
+                folderSelection, groups);
         }
 
         private IList<LocalTrack> ResolveFolderTracks(string folder)
@@ -2639,8 +3200,41 @@ namespace GarminMusicManager.App
             if (ids.Add(key)) tracks.Add(track);
         }
 
-        private string SuggestedPlaylistName()
+        private string SuggestedPlaylistName(IList<ImportPlaylistGroup> groups,
+            bool folderSelection)
         {
+            if (folderSelection && groups != null && groups.Count > 0)
+            {
+                if (groups.Count == 1) return groups[0].Name;
+                string common = null;
+                foreach (ImportPlaylistGroup group in groups)
+                {
+                    string parent = null;
+                    try
+                    {
+                        parent = Path.GetDirectoryName(
+                            (group.Root ?? "").TrimEnd('\\', '/'));
+                    }
+                    catch { }
+                    if (string.IsNullOrEmpty(parent))
+                    {
+                        common = null;
+                        break;
+                    }
+                    if (common == null)
+                    {
+                        common = parent;
+                    }
+                    else if (!string.Equals(common, parent,
+                        StringComparison.OrdinalIgnoreCase))
+                    {
+                        common = null;
+                        break;
+                    }
+                }
+                if (!string.IsNullOrEmpty(common)) return FolderDisplayName(common);
+                return "合并歌单";
+            }
             if (_list.SelectedItems.Count == 1)
             {
                 LibraryListRow row = _list.SelectedItems[0];
@@ -2648,14 +3242,6 @@ namespace GarminMusicManager.App
                 if (album != null) return album.Name;
                 ArtistEntry artist = row.Tag as ArtistEntry;
                 if (artist != null) return artist.Name;
-                LibraryFolder folder = row.Tag as LibraryFolder;
-                if (folder != null)
-                {
-                    string name = Path.GetFileName(folder.Root.TrimEnd('\\', '/'));
-                    return string.IsNullOrEmpty(name) ? folder.Root : name;
-                }
-                string folderPath = row.Tag as string;
-                if (folderPath != null) return FolderDisplayName(folderPath);
             }
             IList<LocalTrack> tracks = GetSelectedTracks();
             if (tracks.Count > 0)
@@ -2675,7 +3261,7 @@ namespace GarminMusicManager.App
         }
 
         private async Task ImportTracksAsync(IList<LocalTrack> tracks, string suggestedPlaylist,
-            bool createPlaylist)
+            bool createPlaylist, IList<ImportPlaylistGroup> groups)
         {
             if (_busy) return;
             if (_autoScanRunning)
@@ -2706,7 +3292,8 @@ namespace GarminMusicManager.App
                     if (!await VerifyWriteAsync(snapshot)) return;
                 }
                 using (ImportDialog dialog = new ImportDialog(tracks, snapshot.Index,
-                    snapshot.Ledger, snapshot.Paths, suggestedPlaylist, createPlaylist))
+                    snapshot.Ledger, snapshot.Paths, suggestedPlaylist, createPlaylist,
+                    groups))
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     await ExecuteImportAsync(dialog.Plan, snapshot);
@@ -2897,9 +3484,26 @@ namespace GarminMusicManager.App
             message.AppendLine("成功 " + result.Succeeded + " · 失败 " + result.Failed
                 + " · 跳过 " + result.Skipped);
             message.AppendLine("写入 " + Theme.FormatBytes(result.BytesWritten));
-            if (!string.IsNullOrEmpty(result.PlaylistName))
-                message.AppendLine("歌单：" + result.PlaylistName);
-            if (!string.IsNullOrEmpty(result.PlaylistError))
+            int playlistsShown = 0;
+            foreach (ImportPlaylistOutcome playlist in result.Playlists)
+            {
+                if (playlist.Entries > 0)
+                {
+                    if (playlistsShown < 8)
+                        message.AppendLine("歌单：" + playlist.Name + "（"
+                            + playlist.Entries + " 首）");
+                    playlistsShown++;
+                }
+                else if (!string.IsNullOrEmpty(playlist.Error))
+                {
+                    message.AppendLine("歌单写入失败："
+                        + (string.IsNullOrEmpty(playlist.Name) ? "" : playlist.Name + " · ")
+                        + playlist.Error);
+                }
+            }
+            if (playlistsShown > 8)
+                message.AppendLine("…共 " + playlistsShown + " 个歌单");
+            if (playlistsShown == 0 && !string.IsNullOrEmpty(result.PlaylistError))
                 message.AppendLine("歌单写入失败：" + result.PlaylistError);
             if (!string.IsNullOrEmpty(result.Error))
                 message.AppendLine("错误：" + result.Error);
@@ -2943,7 +3547,7 @@ namespace GarminMusicManager.App
                     if (answer != DialogResult.Yes) return;
                 }
                 string name = Path.GetFileNameWithoutExtension(dialog.FileName);
-                Task ignored = ImportTracksAsync(parsed.Tracks, name, true);
+                Task ignored = ImportTracksAsync(parsed.Tracks, name, true, null);
             }
         }
 
@@ -3086,6 +3690,37 @@ namespace GarminMusicManager.App
             public ScanReport Report;
             public DeviceLedger Ledger;
             public bool HasApproval;
+        }
+
+        private sealed class DeleteWorkerResult
+        {
+            public bool Success;
+            public string StatusText = "";
+            public string PlaylistPath = "";
+            public int DeletedTracks;
+            public int Rewrites;
+            public string BackupPath;
+            public UndoRecord Undo;
+
+            public static DeleteWorkerResult Failure(string message, string backupPath)
+            {
+                DeleteWorkerResult result = new DeleteWorkerResult();
+                result.Success = false;
+                result.StatusText = message;
+                result.BackupPath = backupPath;
+                return result;
+            }
+        }
+
+        private sealed class UndoRecord
+        {
+            public string PlaylistPath = "";
+            public string ParentPath = "";
+            public string OriginalText = "";
+            public string PnpId = "";
+            public string StorageObjectId = "";
+            public string DeviceName = "";
+            public string BackupPath = "";
         }
 
         private sealed class AlbumEntry

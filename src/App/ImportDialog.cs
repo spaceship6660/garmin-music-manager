@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Text;
 using System.Windows.Forms;
 using GarminMusicManager.Core.Garmin;
 using GarminMusicManager.Core.Import;
@@ -21,22 +22,30 @@ namespace GarminMusicManager.App
         private readonly CheckBox _suspected;
         private readonly CheckBox _createPlaylist;
         private readonly TextBox _playlistName;
+        private readonly ComboBox _playlistMode;
+        private readonly Label _playlistModeLabel;
+        private readonly Label _playlistHint;
+        private readonly IList<ImportPlaylistGroup> _groups;
+        private readonly bool _multipleFolders;
         private readonly UiButton _start;
         private ImportPlan _plan;
 
         public ImportPlan Plan { get; private set; }
 
         public ImportDialog(IList<LocalTrack> tracks, DeviceIndex device, DeviceLedger ledger,
-            GarminPaths paths, string suggestedPlaylist, bool createPlaylist)
+            GarminPaths paths, string suggestedPlaylist, bool createPlaylist,
+            IList<ImportPlaylistGroup> groups)
         {
             _tracks = tracks;
             _device = device;
             _ledger = ledger;
             _paths = paths;
+            _groups = groups;
+            _multipleFolders = groups != null && groups.Count > 1;
             Text = "导入到手表";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(860, 640);
+            ClientSize = new Size(860, 660);
             BackColor = Theme.Surface;
             ForeColor = Theme.Text;
             Font = Theme.Body;
@@ -53,7 +62,7 @@ namespace GarminMusicManager.App
             Controls.Add(title);
 
             Label note = new Label();
-            note.Text = "已在表/重复/不支持的曲目不会传输；歌单只包含确认在表的曲目。";
+            note.Text = "已在表、跳过的同名/疑似曲目不会传输；歌单仍会引用手表上已有的文件。";
             note.Font = Theme.Small;
             note.ForeColor = Theme.Fg3;
             note.AutoSize = true;
@@ -97,7 +106,7 @@ namespace GarminMusicManager.App
 
             Panel options = new Panel();
             options.Location = new Point(24, 462);
-            options.Size = new Size(810, 108);
+            options.Size = new Size(810, 128);
             options.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             options.BackColor = Theme.Subtle;
             Controls.Add(options);
@@ -139,38 +148,68 @@ namespace GarminMusicManager.App
             _createPlaylist.Location = new Point(14, 50);
             _createPlaylist.CheckedChanged += delegate
             {
-                _playlistName.Enabled = _createPlaylist.Checked;
+                ApplyPlaylistMode();
                 RebuildPlan();
             };
             options.Controls.Add(_createPlaylist);
 
             _playlistName = new TextBox();
             _playlistName.Font = Theme.Small;
-            _playlistName.Width = 240;
-            _playlistName.Location = new Point(180, 48);
+            _playlistName.Width = _multipleFolders ? 200 : 300;
+            _playlistName.Location = new Point(170, 48);
             _playlistName.Enabled = false;
             _playlistName.Text = suggestedPlaylist ?? "";
             _playlistName.TextChanged += delegate { RebuildPlan(); };
             options.Controls.Add(_playlistName);
 
-            Label formula = new Label();
-            formula.Text = "目标目录：Music\\专辑艺人\\专辑\\原文件名";
-            formula.Font = Theme.Micro;
-            formula.ForeColor = Theme.Fg4;
-            formula.AutoSize = true;
-            formula.Location = new Point(14, 82);
-            options.Controls.Add(formula);
+            _playlistModeLabel = new Label();
+            _playlistModeLabel.Text = "歌单方式";
+            _playlistModeLabel.Font = Theme.Small;
+            _playlistModeLabel.ForeColor = Theme.Fg3;
+            _playlistModeLabel.AutoSize = true;
+            _playlistModeLabel.Location = new Point(380, 52);
+            _playlistModeLabel.Visible = _multipleFolders;
+            options.Controls.Add(_playlistModeLabel);
+
+            _playlistMode = new ComboBox();
+            _playlistMode.DropDownStyle = ComboBoxStyle.DropDownList;
+            _playlistMode.Font = Theme.Small;
+            _playlistMode.Width = 180;
+            _playlistMode.Location = new Point(440, 48);
+            _playlistMode.Items.Add("合并为一个歌单");
+            _playlistMode.Items.Add("每个文件夹一个歌单");
+            _playlistMode.SelectedIndex = _multipleFolders ? 1 : 0;
+            _playlistMode.Visible = _multipleFolders;
+            _playlistMode.SelectedIndexChanged += delegate
+            {
+                ApplyPlaylistMode();
+                RebuildPlan();
+            };
+            options.Controls.Add(_playlistMode);
+
+            _playlistHint = new Label();
+            _playlistHint.Text = "目标目录：Music\\专辑艺人\\专辑\\原文件名";
+            _playlistHint.Font = Theme.Micro;
+            _playlistHint.ForeColor = Theme.Fg4;
+            _playlistHint.AutoSize = false;
+            _playlistHint.AutoEllipsis = true;
+            _playlistHint.Location = new Point(14, 86);
+            _playlistHint.Size = new Size(780, 18);
+            options.Controls.Add(_playlistHint);
 
             _start = new UiButton();
             _start.Text = "开始导入";
             _start.Primary = true;
             _start.Width = 108;
             _start.Height = 32;
-            _start.Location = new Point(616, 592);
+            _start.Location = new Point(616, 612);
             _start.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             _start.Click += delegate
             {
-                if (_plan == null || _plan.Importable.Count == 0) return;
+                if (_plan == null) return;
+                if (_plan.Importable.Count == 0
+                    && (!_plan.Options.CreatePlaylist || _plan.PlaylistEligibleCount == 0))
+                    return;
                 Plan = _plan;
                 DialogResult = DialogResult.OK;
                 Close();
@@ -182,7 +221,7 @@ namespace GarminMusicManager.App
             cancel.Ghost = true;
             cancel.Width = 80;
             cancel.Height = 32;
-            cancel.Location = new Point(734, 592);
+            cancel.Location = new Point(734, 612);
             cancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             cancel.Click += delegate
             {
@@ -194,7 +233,7 @@ namespace GarminMusicManager.App
             if (!string.IsNullOrEmpty(suggestedPlaylist))
                 _playlistName.Text = suggestedPlaylist;
             _createPlaylist.Checked = createPlaylist;
-            _playlistName.Enabled = createPlaylist;
+            ApplyPlaylistMode();
             RebuildPlan();
         }
 
@@ -207,6 +246,7 @@ namespace GarminMusicManager.App
             options.CreatePlaylist = _createPlaylist.Checked;
             options.PlaylistName = _playlistName.Text.Trim();
             _plan = ImportPlanner.Build(_tracks, _device, _ledger, _paths, options);
+            _plan.Playlists = BuildPlaylists(options);
 
             _list.BeginUpdate();
             _list.Items.Clear();
@@ -240,8 +280,140 @@ namespace GarminMusicManager.App
                 + " / 手表可用 " + Theme.FormatBytes((long)_plan.FreeSpace)
                 + (_plan.HasSpace ? "" : " · 空间不足");
             _space.ForeColor = _plan.HasSpace ? Theme.Fg3 : Theme.Danger;
-            bool playlistOk = !_createPlaylist.Checked || _playlistName.Text.Trim().Length > 0;
-            _start.Enabled = _plan.Importable.Count > 0 && _plan.HasSpace && playlistOk;
+            ApplyPlaylistMode();
+            UpdatePlaylistHint();
+            bool playlistOk = !_createPlaylist.Checked
+                || (IsSeparateMode()
+                    ? HasPlaylistEntries()
+                    : _playlistName.Text.Trim().Length > 0);
+            bool hasWork = _plan.Importable.Count > 0
+                || (_createPlaylist.Checked && _plan.PlaylistEligibleCount > 0);
+            _start.Enabled = hasWork && _plan.HasSpace && playlistOk;
+            _start.Text = _plan.Importable.Count > 0 ? "开始导入" : "创建歌单";
+        }
+
+        private void ApplyPlaylistMode()
+        {
+            bool enabled = _createPlaylist.Checked;
+            bool separate = _multipleFolders && enabled && _playlistMode.SelectedIndex == 1;
+            _playlistName.Enabled = enabled && !separate;
+            if (_playlistMode.Visible) _playlistMode.Enabled = enabled;
+        }
+
+        private bool IsSeparateMode()
+        {
+            return _multipleFolders && _createPlaylist.Checked
+                && _playlistMode.SelectedIndex == 1;
+        }
+
+        private bool HasPlaylistEntries()
+        {
+            foreach (ImportPlaylistPlan playlist in BuildPlaylists(_plan.Options))
+                foreach (ImportItem item in playlist.Items)
+                    if (item.Status == ImportItemStatus.New
+                        || item.Status == ImportItemStatus.AlreadyOnDevice
+                        || item.Status == ImportItemStatus.Conflict
+                        || item.Status == ImportItemStatus.SuspectedAlready
+                        || item.Status == ImportItemStatus.Duplicate)
+                        return true;
+            return false;
+        }
+
+        private void UpdatePlaylistHint()
+        {
+            if (_playlistHint == null) return;
+            if (!_createPlaylist.Checked)
+            {
+                _playlistHint.Text = "目标目录：Music\\专辑艺人\\专辑\\原文件名";
+                _playlistHint.ForeColor = Theme.Fg4;
+                return;
+            }
+            int newCount = _plan.Count(ImportItemStatus.New);
+            int existing = _plan.Count(ImportItemStatus.AlreadyOnDevice)
+                + _plan.Count(ImportItemStatus.Conflict)
+                + _plan.Count(ImportItemStatus.SuspectedAlready);
+            if (IsSeparateMode())
+            {
+                int count = 0;
+                foreach (ImportPlaylistPlan playlist in BuildPlaylists(_plan.Options))
+                    count += playlist.Items.Count;
+                _playlistHint.Text = "将按文件夹创建歌单：" + FolderNames(4)
+                    + "，共 " + count + " 首";
+                _playlistHint.ForeColor = Theme.Fg3;
+                return;
+            }
+            string name = _playlistName.Text.Trim();
+            if (name.Length == 0)
+            {
+                _playlistHint.Text = "输入歌单名后可开始；歌单会引用手表上已有的同名/疑似文件";
+                _playlistHint.ForeColor = Theme.Amber;
+            }
+            else
+            {
+                _playlistHint.Text = "歌单《" + name + "》将包含 "
+                    + _plan.PlaylistEligibleCount + " 首：新增 " + newCount
+                    + " · 已在表/跳过 " + existing;
+                _playlistHint.ForeColor = Theme.Fg3;
+            }
+        }
+
+        private string FolderNames(int max)
+        {
+            StringBuilder text = new StringBuilder();
+            int shown = 0;
+            foreach (ImportPlaylistGroup group in _groups)
+            {
+                if (shown >= max)
+                {
+                    text.Append(" 等 " + _groups.Count + " 个文件夹");
+                    break;
+                }
+                if (shown > 0) text.Append("、");
+                text.Append(string.IsNullOrEmpty(group.Name) ? "未命名文件夹" : group.Name);
+                shown++;
+            }
+            return text.ToString();
+        }
+
+        private List<ImportPlaylistPlan> BuildPlaylists(ImportOptions options)
+        {
+            List<ImportPlaylistPlan> result = new List<ImportPlaylistPlan>();
+            if (_plan == null || !_createPlaylist.Checked) return result;
+            if (IsSeparateMode())
+            {
+                foreach (ImportPlaylistGroup group in _groups)
+                {
+                    ImportPlaylistPlan playlist = new ImportPlaylistPlan();
+                    playlist.Name = group.Name;
+                    HashSet<string> ids = new HashSet<string>(
+                        StringComparer.OrdinalIgnoreCase);
+                    foreach (LocalTrack track in group.Tracks)
+                    {
+                        ImportItem item = FindPlanItem(track);
+                        if (item == null) continue;
+                        string key = string.IsNullOrEmpty(track.TrackId)
+                            ? track.Path : track.TrackId;
+                        if (ids.Add(key)) playlist.Items.Add(item);
+                    }
+                    if (playlist.Items.Count > 0) result.Add(playlist);
+                }
+            }
+            else
+            {
+                ImportPlaylistPlan playlist = new ImportPlaylistPlan();
+                playlist.Name = options.PlaylistName;
+                playlist.Items.AddRange(_plan.Items);
+                result.Add(playlist);
+            }
+            return result;
+        }
+
+        private ImportItem FindPlanItem(LocalTrack track)
+        {
+            if (_plan == null) return null;
+            foreach (ImportItem item in _plan.Items)
+                if (ReferenceEquals(item.Local, track)) return item;
+            return null;
         }
 
         private static string StatusText(ImportItemStatus status)
