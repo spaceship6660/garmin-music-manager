@@ -1,0 +1,531 @@
+<div class="gmm-root">
+  <style>
+    .gmm-root{position:relative;font-family:"Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;color:#111827;background:#eef0f3;padding:16px;border-radius:18px;box-sizing:border-box;}
+    .gmm-root *{box-sizing:border-box;}
+    .gmm-window{display:flex;width:100%;max-width:1180px;height:720px;max-height:86vh;margin:0 auto;background:#fff;border:1px solid #e3e5e8;border-radius:16px;box-shadow:0 24px 60px rgba(15,23,42,.14);overflow:hidden;}
+    .gmm-side{width:220px;flex:0 0 220px;background:#f7f8fa;border-right:1px solid #e8eaed;padding:16px 12px 12px;display:flex;flex-direction:column;gap:18px;overflow:auto;}
+    .gmm-brand{display:flex;align-items:center;gap:9px;padding:2px 6px 8px;}
+    .brand-mark{width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,#C00F28,#7A0A1C);box-shadow:0 4px 10px rgba(192,15,40,.25);}
+    .brand-text b{display:block;font-size:11.5px;letter-spacing:.18em;color:#111827;line-height:1.1;}
+    .brand-text small{display:block;font-size:8.5px;letter-spacing:.14em;color:#9ca3af;margin-top:2px;}
+    .proto{margin-left:auto;font-size:9px;color:#9ca3af;border:1px solid #e3e5e8;background:#fff;border-radius:999px;padding:2px 6px;white-space:nowrap;}
+    .nav-section{display:flex;flex-direction:column;gap:2px;}
+    .nav-label{font-size:10px;letter-spacing:.12em;color:#9ca3af;padding:0 8px 6px;text-transform:uppercase;}
+    .nav-item{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;color:#4b5563;font-size:12.5px;padding:8px 9px;border-radius:8px;cursor:pointer;text-align:left;position:relative;font-family:inherit;}
+    .nav-item:hover{background:#eef0f3;color:#111827;}
+    .nav-item.active{background:#fff;color:#111827;font-weight:600;box-shadow:inset 0 0 0 1px #e8eaed,0 1px 2px rgba(15,23,42,.04);}
+    .nav-item.active:before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:#C00F28;}
+    .nav-count{margin-left:auto;font-size:10px;color:#9ca3af;background:#eef0f3;border-radius:999px;padding:1px 7px;min-width:22px;text-align:center;}
+    .nav-item.active .nav-count{background:#fff1f3;color:#C00F28;}
+    .side-foot{margin-top:auto;border-top:1px solid #e8eaed;padding-top:12px;display:flex;flex-direction:column;gap:9px;}
+    .device-line{display:flex;align-items:center;gap:6px;font-size:11px;color:#374151;padding:0 4px;}
+    .dot{width:7px;height:7px;border-radius:50%;background:#0f8a4b;box-shadow:0 0 0 3px rgba(15,138,75,.12);}
+    .device-line .ok{margin-left:auto;font-size:10px;color:#0f8a4b;}
+    .storage{padding:0 4px;}
+    .storage-bar{height:6px;border-radius:999px;background:#e8eaed;overflow:hidden;display:flex;}
+    .storage-bar i{background:#C00F28;height:100%;}
+    .storage-bar b{background:#c9ced6;height:100%;}
+    .storage-label{display:flex;justify-content:space-between;font-size:9.5px;color:#9ca3af;margin-top:5px;}
+    .diag{border:1px solid #e3e5e8;background:#fff;color:#4b5563;border-radius:8px;font-size:11px;padding:7px 9px;cursor:pointer;font-family:inherit;}
+    .diag:hover{border-color:#d1d5db;color:#111827;}
+    .gmm-main{flex:1;min-width:0;display:flex;flex-direction:column;background:#fff;}
+    .gmm-top{display:flex;align-items:center;gap:10px;padding:15px 22px 11px;border-bottom:1px solid #f0f1f3;}
+    .crumbs{display:flex;align-items:center;gap:6px;font-size:12px;color:#9ca3af;min-width:150px;white-space:nowrap;}
+    .crumbs b{color:#111827;font-size:14px;font-weight:700;}
+    .crumbs .sep{color:#d1d5db;}
+    .back{border:0;background:#f4f5f7;color:#4b5563;width:22px;height:22px;border-radius:6px;cursor:pointer;font-size:15px;line-height:1;padding:0;font-family:inherit;}
+    .back:hover{background:#e8eaed;color:#111827;}
+    .search{flex:1;min-width:150px;display:flex;align-items:center;gap:7px;background:#f6f7f9;border:1px solid #e8eaed;border-radius:9px;padding:7px 10px;}
+    .search span{font-size:14px;color:#9ca3af;line-height:1;}
+    .search input{width:100%;border:0;outline:0;background:transparent;font-size:12px;color:#111827;font-family:inherit;}
+    .search input::placeholder{color:#b0b5bd;}
+    .btn{border-radius:8px;border:1px solid transparent;font-size:11.5px;padding:7px 10px;cursor:pointer;white-space:nowrap;font-family:inherit;line-height:1.2;}
+    .btn.primary{background:#C00F28;color:#fff;box-shadow:0 3px 8px rgba(192,15,40,.18);}
+    .btn.primary:hover{background:#a80d23;}
+    .btn.ghost{background:#fff;border-color:#e3e5e8;color:#374151;}
+    .btn.ghost:hover{border-color:#d1d5db;background:#fafafa;}
+    .gmm-tools{display:flex;align-items:center;gap:7px;padding:9px 22px 9px;flex-wrap:wrap;}
+    .chip{border:1px solid #e8eaed;background:#fff;color:#6b7280;border-radius:999px;padding:5px 9px;font-size:10.5px;cursor:pointer;font-family:inherit;white-space:nowrap;}
+    .chip:hover{border-color:#d1d5db;color:#374151;}
+    .chip.active{background:#fff1f3;border-color:#f2c3ca;color:#C00F28;font-weight:600;}
+    .tools-spacer{flex:1;}
+    .tool-note{font-size:10.5px;color:#9ca3af;white-space:nowrap;}
+    .group-select{border:1px solid #e8eaed;background:#fff;color:#4b5563;border-radius:8px;padding:5px 7px;font-size:10.5px;font-family:inherit;outline:none;cursor:pointer;}
+    .gmm-hero{display:flex;align-items:center;gap:14px;padding:14px 22px 10px;}
+    .hero-cover{width:76px;height:76px;border-radius:12px;display:flex;align-items:center;justify-content:center;color:#fff;font-size:26px;font-weight:700;flex:0 0 76px;box-shadow:0 8px 20px rgba(15,23,42,.16);}
+    .hero-main{min-width:0;}
+    .hero-kicker{font-size:10px;letter-spacing:.12em;color:#9ca3af;text-transform:uppercase;margin-bottom:3px;}
+    .hero-title{font-size:21px;font-weight:700;color:#111827;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+    .hero-sub{font-size:11px;color:#6b7280;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+    .hero-actions{margin-left:auto;display:flex;gap:7px;flex:0 0 auto;}
+    .gmm-head{display:grid;align-items:center;gap:10px;padding:7px 22px;font-size:10px;color:#a0a6ae;border-bottom:1px solid #f0f1f3;letter-spacing:.02em;}
+    .gmm-list{flex:1;overflow:auto;padding:6px 12px 10px;scrollbar-width:thin;}
+    .gmm-list::-webkit-scrollbar{width:8px;}
+    .gmm-list::-webkit-scrollbar-thumb{background:#e2e5e9;border-radius:8px;}
+    .row{display:grid;align-items:center;gap:10px;padding:7px 10px;border-radius:10px;min-height:58px;cursor:default;transition:background .12s;min-width:0;}
+    .row:hover{background:#f8f9fa;}
+    .row.track{cursor:pointer;}
+    .row.album,.row.artist,.row.playlist,.row.folder{cursor:pointer;}
+    .cover{width:44px;height:44px;border-radius:7px;display:flex;align-items:center;justify-content:center;color:#fff;font-size:15px;font-weight:700;flex:0 0 44px;letter-spacing:.03em;box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);}
+    .cover.folder{background:#eef1f4;color:#6b7280;font-size:13px;box-shadow:inset 0 0 0 1px #e1e5ea;}
+    .cb{width:14px;height:14px;accent-color:#C00F28;cursor:pointer;margin:0;}
+    .cell{min-width:0;font-size:12px;color:#4b5563;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+    .cell .main{font-size:12.8px;font-weight:600;color:#111827;overflow:hidden;text-overflow:ellipsis;}
+    .cell .sub{font-size:10.5px;color:#9ca3af;margin-top:2px;overflow:hidden;text-overflow:ellipsis;}
+    .num{font-variant-numeric:tabular-nums;color:#6b7280;font-size:11.5px;}
+    .badge{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:3px 8px;font-size:10px;white-space:nowrap;font-weight:500;}
+    .badge:before{content:"";width:4px;height:4px;border-radius:50%;background:currentColor;opacity:.85;}
+    .badge.synced{color:#0f8a4b;background:#eaf7ef;}
+    .badge.pending{color:#b45309;background:#fff7e8;}
+    .badge.partial{color:#b45309;background:#fff7e8;}
+    .badge.unsupported{color:#6b7280;background:#f3f4f6;}
+    .badge.missing{color:#b91c1c;background:#fef2f2;}
+    .badge.dup{color:#7c3aed;background:#f5f3ff;}
+    .badge.orphan{color:#0369a1;background:#eff6ff;}
+    .more{color:#b0b5bd;text-align:center;font-size:16px;line-height:1;cursor:pointer;user-select:none;}
+    .more:hover{color:#6b7280;}
+    .row-action{border:1px solid #e8eaed;background:#fff;color:#4b5563;border-radius:7px;padding:5px 8px;font-size:10px;cursor:pointer;font-family:inherit;white-space:nowrap;}
+    .row-action:hover{border-color:#f2c3ca;color:#C00F28;background:#fff8f9;}
+    .group-head{display:flex;align-items:center;gap:8px;padding:14px 10px 5px;font-size:11.5px;font-weight:650;color:#374151;position:sticky;top:0;background:#fff;z-index:2;}
+    .group-head span{font-weight:400;color:#9ca3af;font-size:10px;}
+    .empty{padding:60px 20px;text-align:center;color:#9ca3af;font-size:12px;}
+    .empty b{display:block;color:#4b5563;font-size:14px;margin-bottom:6px;}
+    .banner{margin:4px 10px 8px;padding:9px 11px;border-radius:9px;background:#f8f9fa;border:1px solid #eef0f3;color:#6b7280;font-size:10.5px;line-height:1.5;}
+    .banner b{color:#374151;}
+    .gmm-foot{display:flex;align-items:center;gap:10px;padding:9px 22px;border-top:1px solid #f0f1f3;background:#fff;}
+    .sel{font-size:11px;color:#9ca3af;min-width:110px;}
+    .foot-actions{margin-left:auto;display:flex;gap:7px;}
+    .gmm-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%) translateY(8px);background:#1f2937;color:#fff;font-size:11px;padding:8px 13px;border-radius:8px;opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;z-index:20;white-space:nowrap;box-shadow:0 10px 24px rgba(15,23,42,.25);}
+    .gmm-toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+    .head-tracks,.row.track{grid-template-columns:24px 44px minmax(150px,1.55fr) minmax(70px,.9fr) minmax(80px,1fr) 46px 42px 62px 80px 18px;}
+    .head-albums,.row.album{grid-template-columns:44px minmax(180px,1.6fr) 56px 66px 88px 64px;}
+    .head-artists,.row.artist{grid-template-columns:44px minmax(180px,1.6fr) 80px 80px 88px 24px;}
+    .head-playlists,.row.playlist{grid-template-columns:44px minmax(180px,1.6fr) 62px 66px 92px 64px;}
+    .head-folders,.row.folder{grid-template-columns:44px minmax(220px,2fr) 56px 96px 64px;}
+    @media (max-width:1000px){
+      .head-tracks,.row.track{grid-template-columns:24px 44px minmax(140px,1.55fr) minmax(64px,.9fr) minmax(72px,1fr) 46px 80px 18px;}
+      .col-fmt,.col-size{display:none;}
+      .gmm-side{width:198px;flex-basis:198px;}
+    }
+    @media (max-width:840px){
+      .head-tracks,.row.track{grid-template-columns:24px 44px minmax(130px,1.6fr) minmax(64px,.8fr) 46px 80px 18px;}
+      .col-album{display:none;}
+      .gmm-top .btn.ghost{display:none;}
+      .gmm-top{padding-left:16px;padding-right:16px;}
+      .gmm-tools,.gmm-head,.gmm-hero,.gmm-list,.gmm-foot{padding-left:16px;padding-right:16px;}
+    }
+  </style>
+
+  <div class="gmm-window">
+    <aside class="gmm-side">
+      <div class="gmm-brand">
+        <div class="brand-mark"></div>
+        <div class="brand-text"><b>GARMIN</b><small>MUSIC MANAGER</small></div>
+        <span class="proto">原型</span>
+      </div>
+
+      <div class="nav-section">
+        <div class="nav-label">本机音乐</div>
+        <button class="nav-item" data-view="recent">最近添加<span class="nav-count">6</span></button>
+        <button class="nav-item" data-view="songs">歌曲<span class="nav-count">12</span></button>
+        <button class="nav-item active" data-view="albums">专辑<span class="nav-count">5</span></button>
+        <button class="nav-item" data-view="artists">艺人<span class="nav-count">4</span></button>
+        <button class="nav-item" data-view="playlists">歌单<span class="nav-count">3</span></button>
+        <button class="nav-item" data-view="folders">文件夹<span class="nav-count">5</span></button>
+      </div>
+
+      <div class="nav-section">
+        <div class="nav-label">手表 · Forerunner 965</div>
+        <button class="nav-item" data-view="deviceTracks">全部曲目<span class="nav-count">607</span></button>
+        <button class="nav-item" data-view="devicePlaylists">歌单<span class="nav-count">8</span></button>
+        <button class="nav-item" data-view="duplicates">重复曲目<span class="nav-count">99</span></button>
+        <button class="nav-item" data-view="orphans">孤儿曲目<span class="nav-count">282</span></button>
+      </div>
+
+      <div class="side-foot">
+        <div class="device-line"><span class="dot"></span>Forerunner 965<span class="ok">已连接</span></div>
+        <div class="storage">
+          <div class="storage-bar"><i style="width:31%"></i><b style="width:27%"></b></div>
+          <div class="storage-label"><span>音乐 5.5 GB</span><span>可用 13.0 GB</span></div>
+        </div>
+        <button class="diag" id="diagBtn">连接诊断</button>
+      </div>
+    </aside>
+
+    <main class="gmm-main">
+      <header class="gmm-top">
+        <div class="crumbs" id="crumbs"></div>
+        <div class="search"><span>⌕</span><input id="q" placeholder="搜索歌曲、专辑、艺人或文件夹" /></div>
+        <button class="btn ghost" id="addFolder">＋ 添加文件夹</button>
+        <button class="btn primary" id="importBtn">导入到手表</button>
+      </header>
+      <div class="gmm-tools" id="tools"></div>
+      <div class="gmm-hero" id="hero" style="display:none"></div>
+      <div class="gmm-head" id="head"></div>
+      <div class="gmm-list" id="list"></div>
+      <footer class="gmm-foot">
+        <div class="sel" id="sel">未选择歌曲</div>
+        <div class="foot-actions">
+          <button class="btn ghost" id="addPlaylist">添加到歌单</button>
+          <button class="btn primary" id="footImport">导入到手表</button>
+        </div>
+      </footer>
+    </main>
+  </div>
+  <div class="gmm-toast" id="toast"></div>
+</div>
+<script>
+(function(){
+  const STATUS = {
+    synced:['已在表','synced'], pending:['待导入','pending'], partial:['部分在表','partial'],
+    unsupported:['不支持','unsupported'], missing:['缺失','missing'], dup:['重复','dup'], orphan:['孤儿','orphan'], online:['在线','synced']
+  };
+  const tracks = [
+    {id:'t01',title:'雨停之后',artist:'林间',album:'城市边缘',folder:'F:/Music/林间/城市边缘',dur:'4:12',fmt:'MP3',size:'9.8 MB',status:'synced',playlist:'夜行歌单',cover:'linear-gradient(135deg,#C00F28,#7A0A1C)',initial:'城'},
+    {id:'t02',title:'夜行列车',artist:'林间',album:'城市边缘',folder:'F:/Music/林间/城市边缘',dur:'3:48',fmt:'MP3',size:'8.6 MB',status:'synced',playlist:'夜行歌单',cover:'linear-gradient(135deg,#C00F28,#7A0A1C)',initial:'城'},
+    {id:'t03',title:'海风信箱',artist:'北岸',album:'海风信箱',folder:'F:/Music/北岸/海风信箱',dur:'4:35',fmt:'M4A',size:'11.2 MB',status:'pending',playlist:'通勤',cover:'linear-gradient(135deg,#0F766E,#115E59)',initial:'海'},
+    {id:'t04',title:'夏日回声',artist:'夏日回声',album:'夏日回声',folder:'E:/音乐收藏/夏日回声',dur:'3:26',fmt:'MP3',size:'7.9 MB',status:'synced',playlist:'循环播放',cover:'linear-gradient(135deg,#B45309,#7C2D12)',initial:'夏'},
+    {id:'t05',title:'纸飞机',artist:'北岸',album:'海风信箱',folder:'F:/Music/北岸/海风信箱',dur:'4:02',fmt:'M4A',size:'10.1 MB',status:'pending',playlist:'通勤',cover:'linear-gradient(135deg,#0F766E,#115E59)',initial:'海'},
+    {id:'t06',title:'潮汐',artist:'林间',album:'夜行列车',folder:'F:/Music/林间/夜行列车',dur:'5:08',fmt:'MP3',size:'12.4 MB',status:'synced',playlist:'夜行歌单',cover:'linear-gradient(135deg,#1D4ED8,#1E3A8A)',initial:'夜'},
+    {id:'t07',title:'旧唱片',artist:'旧唱片店',album:'旧唱片',folder:'C:/Users/你/Music/旧唱片',dur:'3:54',fmt:'FLAC',size:'28.6 MB',status:'unsupported',playlist:null,cover:'linear-gradient(135deg,#6B7280,#374151)',initial:'旧'},
+    {id:'t08',title:'无人站台',artist:'林间',album:'夜行列车',folder:'F:/Music/林间/夜行列车',dur:'4:44',fmt:'MP3',size:'10.7 MB',status:'missing',playlist:'夜行歌单',cover:'linear-gradient(135deg,#1D4ED8,#1E3A8A)',initial:'夜'},
+    {id:'t09',title:'一盏灯',artist:'夏日回声',album:'夏日回声',folder:'E:/音乐收藏/夏日回声',dur:'3:18',fmt:'MP3',size:'7.2 MB',status:'synced',playlist:'循环播放',cover:'linear-gradient(135deg,#B45309,#7C2D12)',initial:'夏'},
+    {id:'t10',title:'雾中风景',artist:'旧唱片店',album:'旧唱片',folder:'C:/Users/你/Music/旧唱片',dur:'6:01',fmt:'WAV',size:'52.3 MB',status:'pending',playlist:null,cover:'linear-gradient(135deg,#6B7280,#374151)',initial:'旧'},
+    {id:'t11',title:'归途',artist:'北岸',album:'海风信箱',folder:'F:/Music/北岸/海风信箱',dur:'4:21',fmt:'M4A',size:'10.5 MB',status:'synced',playlist:'通勤',cover:'linear-gradient(135deg,#0F766E,#115E59)',initial:'海'},
+    {id:'t12',title:'城市边缘（Live）',artist:'林间',album:'城市边缘',folder:'F:/Music/林间/城市边缘',dur:'5:12',fmt:'MP3',size:'12.0 MB',status:'pending',playlist:'夜行歌单',cover:'linear-gradient(135deg,#C00F28,#7A0A1C)',initial:'城'}
+  ];
+  const playlistNames = ['夜行歌单','通勤','循环播放'];
+  const duplicateTracks = [
+    {...tracks[0],id:'d01',status:'dup',folder:'F:/Music/林间/城市边缘'},
+    {...tracks[0],id:'d02',status:'dup',folder:'F:/Music/备份/城市边缘'},
+    {...tracks[3],id:'d03',status:'dup',folder:'E:/音乐收藏/夏日回声'},
+    {...tracks[3],id:'d04',status:'dup',folder:'F:/Music/备份/夏日回声'}
+  ];
+  const orphanTracks = [
+    {...tracks[6],id:'o01',status:'orphan'},
+    {...tracks[9],id:'o02',status:'orphan'}
+  ];
+  const selected = new Set();
+  const state = {view:'albums',group:'none',filter:'all',query:'',detail:null};
+  const detailParent = {albumDetail:'albums',artistDetail:'artists',playlistDetail:'playlists',folderDetail:'folders'};
+  const labels = {recent:'最近添加',songs:'歌曲',albums:'专辑',artists:'艺人',playlists:'歌单',folders:'文件夹',deviceTracks:'全部曲目',devicePlaylists:'歌单',duplicates:'重复曲目',orphans:'孤儿曲目'};
+
+  const esc = s => String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const toSec = d => { const p=String(d).split(':'); return (+p[0]||0)*60+(+p[1]||0); };
+  const fmtSec = s => Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+  const sumDur = ts => fmtSec(ts.reduce((a,t)=>a+toSec(t.dur),0));
+  const badge = st => { const m=STATUS[st]||[st,st]; return '<span class="badge '+m[1]+'">'+m[0]+'</span>'; };
+  const isTrackView = () => ['recent','songs','deviceTracks','duplicates','orphans','albumDetail','artistDetail','playlistDetail','folderDetail'].includes(state.view);
+
+  function baseTracks(){
+    switch(state.view){
+      case 'recent': return tracks.slice(0,6);
+      case 'songs': return tracks;
+      case 'deviceTracks': return tracks.map(t=>({...t,status:'synced'}));
+      case 'duplicates': return duplicateTracks;
+      case 'orphans': return orphanTracks;
+      case 'albumDetail': return tracks.filter(t=>t.album===state.detail.name);
+      case 'artistDetail': return tracks.filter(t=>t.artist===state.detail.name);
+      case 'playlistDetail': return tracks.filter(t=>t.playlist===state.detail.name);
+      case 'folderDetail': return tracks.filter(t=>t.folder===state.detail.name);
+      default: return [];
+    }
+  }
+  function matchQuery(t){
+    const q=state.query.trim().toLowerCase();
+    if(!q) return true;
+    return [t.title,t.artist,t.album,t.folder].some(x=>(x||'').toLowerCase().includes(q));
+  }
+  function matchStatus(t){
+    if(state.filter==='all') return true;
+    return t.status===state.filter;
+  }
+  function getAlbums(){
+    const names=[...new Set(tracks.map(t=>t.album))];
+    return names.map(name=>{
+      const ts=tracks.filter(t=>t.album===name);
+      let status='partial';
+      if(ts.some(t=>t.status==='unsupported')) status='unsupported';
+      else if(ts.some(t=>t.status==='missing')) status='partial';
+      else if(ts.every(t=>t.status==='synced')) status='synced';
+      else if(ts.some(t=>t.status==='synced')) status='partial';
+      else status='pending';
+      return {name,artist:ts[0].artist,count:ts.length,dur:sumDur(ts),status,cover:ts[0].cover,initial:ts[0].initial};
+    });
+  }
+  function getArtists(){
+    const names=[...new Set(tracks.map(t=>t.artist))];
+    return names.map(name=>{
+      const ts=tracks.filter(t=>t.artist===name);
+      return {name,albums:new Set(ts.map(t=>t.album)).size,count:ts.length,status:ts.every(t=>t.status==='synced')?'synced':'partial',cover:ts[0].cover,initial:ts[0].initial};
+    });
+  }
+  function getPlaylists(){
+    return playlistNames.map(name=>{
+      const ts=tracks.filter(t=>t.playlist===name);
+      let status='pending';
+      if(ts.length && ts.every(t=>t.status==='synced')) status='synced';
+      else if(ts.some(t=>t.status==='synced')) status='partial';
+      return {name,count:ts.length,dur:sumDur(ts),status,cover:ts[0]?ts[0].cover:'linear-gradient(135deg,#C00F28,#7A0A1C)',initial:ts[0]?ts[0].initial:'歌'};
+    });
+  }
+  function getFolders(){
+    const paths=[...new Set(tracks.map(t=>t.folder))];
+    return paths.map(path=>{
+      const ts=tracks.filter(t=>t.folder===path);
+      return {path,count:ts.length,scanned:'今天 14:20',status:'online'};
+    });
+  }
+  function trackRow(t){
+    return '<div class="row track" data-id="'+esc(t.id)+'">'
+      +'<input type="checkbox" class="cb" data-id="'+esc(t.id)+'" '+(selected.has(t.id)?'checked':'')+' />'
+      +'<div class="cover" style="background:'+t.cover+'">'+esc(t.initial)+'</div>'
+      +'<div class="cell col-title"><div class="main">'+esc(t.title)+'</div><div class="sub">'+esc(t.folder)+'</div></div>'
+      +'<div class="cell col-artist">'+esc(t.artist)+'</div>'
+      +'<div class="cell col-album">'+esc(t.album)+'</div>'
+      +'<div class="cell num col-dur">'+esc(t.dur)+'</div>'
+      +'<div class="cell col-fmt">'+esc(t.fmt)+'</div>'
+      +'<div class="cell num col-size">'+esc(t.size)+'</div>'
+      +'<div class="cell col-status">'+badge(t.status)+'</div>'
+      +'<div class="cell more">⋯</div>'
+      +'</div>';
+  }
+  function groupRender(arr){
+    const key=state.group;
+    const groups={};
+    arr.forEach(t=>{ const k=t[key]||'未知'; (groups[k]=groups[k]||[]).push(t); });
+    return Object.keys(groups).map(k=>'<div class="group-head">'+esc(k)+'<span>'+groups[k].length+' 首</span></div>'+groups[k].map(trackRow).join('')).join('');
+  }
+  function renderCrumbs(){
+    const el=document.getElementById('crumbs');
+    if(state.detail){
+      const parent=detailParent[state.view];
+      const kind=labels[parent];
+      el.innerHTML='<button class="back" id="back">‹</button><span>本机音乐</span><span class="sep">/</span><span>'+esc(kind)+'</span><span class="sep">/</span><b>'+esc(state.detail.name)+'</b>';
+    } else {
+      const isDevice=['deviceTracks','devicePlaylists','duplicates','orphans'].includes(state.view);
+      el.innerHTML='<span>'+(isDevice?'手表':'本机音乐')+'</span><span class="sep">/</span><b>'+esc(labels[state.view]||'')+'</b>';
+    }
+  }
+  function renderTools(){
+    const el=document.getElementById('tools');
+    let html='';
+    if(isTrackView()){
+      const arr=baseTracks().filter(matchQuery);
+      const chipViews=['songs','recent','albumDetail','artistDetail','playlistDetail','folderDetail'];
+      if(chipViews.includes(state.view)){
+        const c={all:arr.length,pending:0,synced:0,unsupported:0,missing:0};
+        arr.forEach(t=>{ if(c[t.status]!=null) c[t.status]++; });
+        const chips=[['all','全部',c.all],['pending','待导入',c.pending],['synced','已在表',c.synced],['unsupported','不支持',c.unsupported],['missing','缺失',c.missing]];
+        html+=chips.map(([k,l,n])=>'<button class="chip '+(state.filter===k?'active':'')+'" data-filter="'+k+'">'+l+' '+n+'</button>').join('');
+        if(state.view==='songs'){
+          html+='<span class="tools-spacer"></span><select class="group-select" id="groupSel">'
+            +'<option value="none"'+(state.group==='none'?' selected':'')+'>不分组</option>'
+            +'<option value="album"'+(state.group==='album'?' selected':'')+'>按专辑分组</option>'
+            +'<option value="artist"'+(state.group==='artist'?' selected':'')+'>按艺人分组</option>'
+            +'<option value="folder"'+(state.group==='folder'?' selected':'')+'>按文件夹分组</option>'
+            +'</select>';
+        } else {
+          html+='<span class="tools-spacer"></span><span class="tool-note">共 '+arr.length+' 首</span>';
+        }
+      } else {
+        html+='<span class="tool-note">共 '+arr.length+' 首</span><span class="tools-spacer"></span><span class="tool-note">'
+          +(state.view==='deviceTracks'?'标准 WPD 只读扫描':state.view==='duplicates'?'按内容哈希确认':'未被歌单引用')+'</span>';
+      }
+    } else if(state.view==='albums' || state.view==='devicePlaylists'){
+      const list=state.view==='albums'?getAlbums():getPlaylists();
+      html+='<span class="tool-note">共 '+list.length+(state.view==='albums'?' 张专辑':' 个歌单')+'</span><span class="tools-spacer"></span><span class="tool-note">列表按名称排序</span>';
+    } else if(state.view==='artists'){
+      html+='<span class="tool-note">共 '+getArtists().length+' 位艺人</span><span class="tools-spacer"></span><span class="tool-note">点击艺人查看详情</span>';
+    } else if(state.view==='playlists'){
+      html+='<span class="tool-note">共 '+getPlaylists().length+' 个本地歌单</span><span class="tools-spacer"></span><span class="tool-note">可同步到手表</span>';
+    } else if(state.view==='folders'){
+      html+='<span class="tool-note">共 '+getFolders().length+' 个文件夹</span><span class="tools-spacer"></span><span class="tool-note">只索引，不改动文件</span>';
+    }
+    el.innerHTML=html;
+    el.querySelectorAll('.chip').forEach(b=>b.addEventListener('click',()=>{ state.filter=b.dataset.filter; renderTools(); renderList(); }));
+    const gs=el.querySelector('#groupSel');
+    if(gs) gs.addEventListener('change',()=>{ state.group=gs.value; renderList(); });
+  }
+  function renderHero(){
+    const el=document.getElementById('hero');
+    if(!state.detail){ el.style.display='none'; el.innerHTML=''; return; }
+    el.style.display='flex';
+    if(state.view==='albumDetail'){
+      const a=getAlbums().find(x=>x.name===state.detail.name);
+      const ts=baseTracks();
+      el.innerHTML='<div class="hero-cover" style="background:'+(a?a.cover:tracks[0].cover)+'">'+esc(a?a.initial:'专')+'</div>'
+        +'<div class="hero-main"><div class="hero-kicker">专辑</div><div class="hero-title">'+esc(state.detail.name)+'</div>'
+        +'<div class="hero-sub">'+esc(a?a.artist:'')+' · '+ts.length+' 首 · '+sumDur(ts)+'</div></div>'
+        +'<div class="hero-actions"><button class="btn ghost hero-btn">添加到歌单</button><button class="btn primary hero-btn">导入专辑</button></div>';
+    } else if(state.view==='artistDetail'){
+      const ts=baseTracks(); const a=getArtists().find(x=>x.name===state.detail.name);
+      el.innerHTML='<div class="hero-cover" style="background:'+(a?a.cover:tracks[0].cover)+'">'+esc(a?a.initial:'艺')+'</div>'
+        +'<div class="hero-main"><div class="hero-kicker">艺人</div><div class="hero-title">'+esc(state.detail.name)+'</div>'
+        +'<div class="hero-sub">'+(a?a.albums:0)+' 张专辑 · '+ts.length+' 首</div></div>'
+        +'<div class="hero-actions"><button class="btn primary hero-btn">导入全部</button></div>';
+    } else if(state.view==='playlistDetail'){
+      const ts=baseTracks();
+      const p=getPlaylists().find(x=>x.name===state.detail.name);
+      el.innerHTML='<div class="hero-cover" style="background:'+(p?p.cover:tracks[0].cover)+'">'+esc(p?p.initial:'歌')+'</div>'
+        +'<div class="hero-main"><div class="hero-kicker">本地歌单</div><div class="hero-title">'+esc(state.detail.name)+'</div>'
+        +'<div class="hero-sub">'+ts.length+' 首 · '+sumDur(ts)+' · '+(p?STATUS[p.status][0]:'')+'</div></div>'
+        +'<div class="hero-actions"><button class="btn ghost hero-btn">添加曲目</button><button class="btn primary hero-btn">同步到手表</button></div>';
+    } else if(state.view==='folderDetail'){
+      const ts=baseTracks();
+      el.innerHTML='<div class="hero-cover cover folder" style="background:#eef1f4;color:#6b7280">夹</div>'
+        +'<div class="hero-main"><div class="hero-kicker">文件夹</div><div class="hero-title">'+esc(state.detail.name)+'</div>'
+        +'<div class="hero-sub">'+ts.length+' 首 · 只索引，不改动原文件</div></div>'
+        +'<div class="hero-actions"><button class="btn ghost hero-btn">重新扫描</button><button class="btn primary hero-btn">导入文件夹</button></div>';
+    }
+  }
+  function renderHead(){
+    const el=document.getElementById('head');
+    let cls='head-tracks';
+    let cells='<span></span><span>封面</span><span>标题</span><span>艺人</span><span class="col-album">专辑</span><span>时长</span><span class="col-fmt">格式</span><span class="col-size">大小</span><span>状态</span><span></span>';
+    if(state.view==='albums'){cls='head-albums';cells='<span></span><span>专辑 / 艺人</span><span>曲目</span><span>时长</span><span>状态</span><span></span>';}
+    else if(state.view==='artists'){cls='head-artists';cells='<span></span><span>艺人</span><span>专辑</span><span>曲目</span><span>状态</span><span></span>';}
+    else if(state.view==='playlists' || state.view==='devicePlaylists'){cls='head-playlists';cells='<span></span><span>歌单</span><span>曲目</span><span>时长</span><span>同步状态</span><span></span>';}
+    else if(state.view==='folders'){cls='head-folders';cells='<span></span><span>文件夹</span><span>曲目</span><span>最近扫描</span><span>状态</span>';}
+    el.className='gmm-head '+cls;
+    el.innerHTML=cells;
+  }
+  function renderList(){
+    const el=document.getElementById('list');
+    let html='';
+    if(isTrackView()){
+      let arr=baseTracks().filter(matchQuery);
+      if(!['duplicates','orphans','deviceTracks'].includes(state.view)) arr=arr.filter(matchStatus);
+      if(state.view==='duplicates'){
+        html+='<div class="banner"><b>重复组按内容哈希确认。</b>下面只是演示：同一首歌出现在两个位置，导入时只传一次；清理时由你选保留哪份。</div>';
+      }
+      if(state.view==='orphans'){
+        html+='<div class="banner"><b>孤儿曲目：</b>在手表上存在、但没有被任何歌单引用。这里只展示，不会自动删除。</div>';
+      }
+      if(state.view==='deviceTracks'){
+        html+='<div class="banner"><b>标准 WPD 只读扫描。</b>不依赖 Express 的 mediacache.db；路径变化时按大小/内容重新对账。</div>';
+      }
+      if(!arr.length) html+='<div class="empty"><b>这里还没有内容</b>换个筛选条件或添加音乐文件夹。</div>';
+      else if(state.view==='songs' && state.group!=='none') html+=groupRender(arr);
+      else html+=arr.map(trackRow).join('');
+    } else if(state.view==='albums'){
+      const list=getAlbums().filter(a=>!state.query||[a.name,a.artist].some(x=>x.toLowerCase().includes(state.query.toLowerCase())));
+      html=list.length?list.map(a=>'<div class="row album" data-type="album" data-name="'+esc(a.name)+'">'
+        +'<div class="cover" style="background:'+a.cover+'">'+esc(a.initial)+'</div>'
+        +'<div class="cell"><div class="main">'+esc(a.name)+'</div><div class="sub">'+esc(a.artist)+'</div></div>'
+        +'<div class="cell num">'+a.count+' 首</div>'
+        +'<div class="cell num">'+a.dur+'</div>'
+        +'<div class="cell">'+badge(a.status)+'</div>'
+        +'<div class="cell"><button class="row-action">导入</button></div>'
+        +'</div>').join(''):'<div class="empty"><b>没有匹配的专辑</b>试试别的关键词。</div>';
+    } else if(state.view==='artists'){
+      const list=getArtists().filter(a=>!state.query||a.name.toLowerCase().includes(state.query.toLowerCase()));
+      html=list.length?list.map(a=>'<div class="row artist" data-type="artist" data-name="'+esc(a.name)+'">'
+        +'<div class="cover" style="background:'+a.cover+'">'+esc(a.initial)+'</div>'
+        +'<div class="cell"><div class="main">'+esc(a.name)+'</div><div class="sub">本地库</div></div>'
+        +'<div class="cell num">'+a.albums+' 张</div>'
+        +'<div class="cell num">'+a.count+' 首</div>'
+        +'<div class="cell">'+badge(a.status)+'</div>'
+        +'<div class="cell more">›</div>'
+        +'</div>').join(''):'<div class="empty"><b>没有匹配的艺人</b>试试别的关键词。</div>';
+    } else if(state.view==='playlists' || state.view==='devicePlaylists'){
+      const list=getPlaylists().filter(p=>!state.query||p.name.toLowerCase().includes(state.query.toLowerCase()));
+      html+=(state.view==='devicePlaylists'?'<div class="banner"><b>手表歌单</b>来自 .m3u8 文件；这里列出实际存在的歌单与同步状态。</div>':'');
+      html+=list.length?list.map(p=>'<div class="row playlist" data-type="playlist" data-name="'+esc(p.name)+'">'
+        +'<div class="cover" style="background:'+p.cover+'">'+esc(p.initial)+'</div>'
+        +'<div class="cell"><div class="main">'+esc(p.name)+'</div><div class="sub">'+(state.view==='devicePlaylists'?'手表 .m3u8':'本地歌单')+'</div></div>'
+        +'<div class="cell num">'+p.count+' 首</div>'
+        +'<div class="cell num">'+p.dur+'</div>'
+        +'<div class="cell">'+badge(p.status)+'</div>'
+        +'<div class="cell"><button class="row-action">'+(state.view==='devicePlaylists'?'查看':'同步')+'</button></div>'
+        +'</div>').join(''):'<div class="empty"><b>还没有歌单</b>新建一个，或导入 M3U/M3U8。</div>';
+    } else if(state.view==='folders'){
+      const list=getFolders().filter(f=>!state.query||f.path.toLowerCase().includes(state.query.toLowerCase()));
+      html=list.length?list.map(f=>'<div class="row folder" data-type="folder" data-name="'+esc(f.path)+'">'
+        +'<div class="cover folder">夹</div>'
+        +'<div class="cell"><div class="main">'+esc(f.path)+'</div><div class="sub">只索引，不改动原文件</div></div>'
+        +'<div class="cell num">'+f.count+' 首</div>'
+        +'<div class="cell">'+f.scanned+'</div>'
+        +'<div class="cell">'+badge('online')+'</div>'
+        +'</div>').join(''):'<div class="empty"><b>还没有监视文件夹</b>点右上角「添加文件夹」开始。</div>';
+    }
+    el.innerHTML=html;
+    updateSelected();
+  }
+  function updateSelected(){
+    document.getElementById('sel').textContent=selected.size?('已选 '+selected.size+' 首'):'未选择歌曲';
+  }
+  function applyCb(cb){
+    if(cb.checked) selected.add(cb.dataset.id); else selected.delete(cb.dataset.id);
+    updateSelected();
+  }
+  function render(){
+    document.querySelectorAll('.nav-item').forEach(b=>{
+      const active=state.detail?detailParent[state.view]:state.view;
+      b.classList.toggle('active',b.dataset.view===active);
+    });
+    renderCrumbs();
+    renderTools();
+    renderHero();
+    renderHead();
+    renderList();
+  }
+  function openDetail(type,name){
+    state.view=type+'Detail';
+    state.detail={type,name};
+    state.group='none'; state.filter='all'; state.query='';
+    document.getElementById('q').value='';
+    render();
+  }
+  function goBack(){
+    const parent=detailParent[state.view];
+    state.view=parent||'songs'; state.detail=null; state.group='none'; state.filter='all'; state.query='';
+    document.getElementById('q').value='';
+    render();
+  }
+  let toastTimer;
+  function toast(msg){
+    const el=document.getElementById('toast'); el.textContent=msg; el.classList.add('show');
+    clearTimeout(toastTimer); toastTimer=setTimeout(()=>el.classList.remove('show'),2200);
+  }
+
+  document.querySelectorAll('.nav-item').forEach(b=>b.addEventListener('click',()=>{
+    state.view=b.dataset.view; state.detail=null; state.group='none'; state.filter='all'; state.query='';
+    document.getElementById('q').value='';
+    render();
+  }));
+  document.getElementById('q').addEventListener('input',e=>{ state.query=e.target.value; renderTools(); renderList(); });
+  document.getElementById('head').addEventListener('click',e=>{});
+  document.getElementById('list').addEventListener('click',e=>{
+    const row=e.target.closest('.row');
+    if(!row) return;
+    if(e.target.closest('.row-action')){
+      toast('原型：打开'+(row.dataset.type==='album'?'专辑导入':row.dataset.type==='playlist'?'歌单同步':'操作'));
+      return;
+    }
+    if(e.target.closest('.more') && row.classList.contains('track')){ toast('原型：更多操作'); return; }
+    if(e.target.classList.contains('cb')) return;
+    if(row.classList.contains('track')){
+      const cb=row.querySelector('.cb');
+      if(cb){ cb.checked=!cb.checked; applyCb(cb); }
+      return;
+    }
+    if(row.dataset.type){
+      if(state.view==='devicePlaylists'){ toast('原型：查看手表歌单'); return; }
+      openDetail(row.dataset.type,row.dataset.name);
+    }
+  });
+  document.getElementById('list').addEventListener('change',e=>{
+    if(e.target.classList.contains('cb')) applyCb(e.target);
+  });
+  document.getElementById('crumbs').addEventListener('click',e=>{ if(e.target.id==='back') goBack(); });
+  document.getElementById('hero').addEventListener('click',e=>{ if(e.target.classList.contains('hero-btn')) toast('原型：打开导入/同步预览'); });
+  document.getElementById('importBtn').addEventListener('click',()=>toast('原型：先选择歌曲，再打开导入预览'));
+  document.getElementById('footImport').addEventListener('click',()=>toast(selected.size?('原型：导入已选 '+selected.size+' 首'):'原型：先选择歌曲'));
+  document.getElementById('addFolder').addEventListener('click',()=>toast('原型：选择文件夹并加入本地库'));
+  document.getElementById('addPlaylist').addEventListener('click',()=>toast('原型：把已选歌曲添加到歌单'));
+  document.getElementById('diagBtn').addEventListener('click',()=>toast('原型：打开连接诊断'));
+  render();
+})();
+</script>
+</div>
