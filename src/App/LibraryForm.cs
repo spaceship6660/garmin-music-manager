@@ -7,6 +7,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using GarminMusicManager.Core;
 using GarminMusicManager.Core.Diagnostics;
@@ -75,6 +76,12 @@ namespace GarminMusicManager.App
         private NavButton _watchOrphans;
         private UiButton _watchScanButton;
         private Label _watchStatusLabel;
+        private readonly List<FileSystemWatcher> _watchers = new List<FileSystemWatcher>();
+        private System.Threading.Timer _watchDebounce;
+        private System.Windows.Forms.Timer _periodicScan;
+        private bool _autoScanRunning;
+        private DateTime _lastAutoScanUtc;
+        private int _indexVersion;
 
         private NavButton _navRecent;
         private NavButton _navSongs;
@@ -141,9 +148,26 @@ namespace GarminMusicManager.App
                 UpdateWindowRegion();
                 ShowLocalView(LocalView.Songs);
                 UpdateSummary();
+                StartWatching();
+                StartPeriodicScan();
+                ScheduleAutoScan(1500);
                 BeginInvoke(new Action(UpdateWindowRegion));
             };
             Shown += delegate { UpdateWindowRegion(); };
+            Activated += delegate
+            {
+                if (DateTime.UtcNow - _lastAutoScanUtc > TimeSpan.FromSeconds(30))
+                {
+                    StartWatching();
+                    ScheduleAutoScan(800);
+                }
+            };
+            FormClosed += delegate
+            {
+                StopWatching();
+                if (_watchDebounce != null) { _watchDebounce.Dispose(); _watchDebounce = null; }
+                if (_periodicScan != null) { _periodicScan.Stop(); _periodicScan.Dispose(); _periodicScan = null; }
+            };
             FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
                 if (_busy)
@@ -2086,6 +2110,162 @@ namespace GarminMusicManager.App
             _summaryLabel.Text = _index.Tracks.Count + " 首 · " + albums + " 张专辑";
         }
 
+        private void StartPeriodicScan()
+        {
+            if (_periodicScan == null)
+            {
+                _periodicScan = new System.Windows.Forms.Timer();
+                _periodicScan.Interval = 5 * 60 * 1000;
+                _periodicScan.Tick += delegate
+                {
+                    StartWatching();
+                    ScheduleAutoScan(100);
+                };
+            }
+            _periodicScan.Start();
+        }
+
+        private void StartWatching()
+        {
+            StopWatching();
+            foreach (LibraryFolder folder in _index.Folders)
+            {
+                try
+                {
+                    if (!Directory.Exists(folder.Root)) continue;
+                    FileSystemWatcher watcher = new FileSystemWatcher(folder.Root, "*.*");
+                    watcher.IncludeSubdirectories = folder.Recursive;
+                    watcher.NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName
+                        | NotifyFilters.LastWrite | NotifyFilters.Size;
+                    watcher.InternalBufferSize = 64 * 1024;
+                    watcher.Created += WatchChanged;
+                    watcher.Changed += WatchChanged;
+                    watcher.Deleted += WatchChanged;
+                    watcher.Renamed += WatchRenamed;
+                    watcher.Error += WatchError;
+                    watcher.EnableRaisingEvents = true;
+                    _watchers.Add(watcher);
+                }
+                catch { }
+            }
+        }
+
+        private void StopWatching()
+        {
+            foreach (FileSystemWatcher watcher in _watchers)
+            {
+                try
+                {
+                    watcher.EnableRaisingEvents = false;
+                    watcher.Dispose();
+                }
+                catch { }
+            }
+            _watchers.Clear();
+        }
+
+        private void WatchChanged(object sender, FileSystemEventArgs e)
+        {
+            ScheduleAutoScan(2500);
+        }
+
+        private void WatchRenamed(object sender, RenamedEventArgs e)
+        {
+            ScheduleAutoScan(2500);
+        }
+
+        private void WatchError(object sender, ErrorEventArgs e)
+        {
+            try
+            {
+                BeginInvoke(new Action(delegate
+                {
+                    StartWatching();
+                    ScheduleAutoScan(2500);
+                }));
+            }
+            catch { }
+        }
+
+        private void ScheduleAutoScan(int delayMs)
+        {
+            if (IsDisposed) return;
+            if (_watchDebounce == null)
+                _watchDebounce = new System.Threading.Timer(WatchDebounceElapsed, null,
+                    delayMs, System.Threading.Timeout.Infinite);
+            else
+                _watchDebounce.Change(delayMs, System.Threading.Timeout.Infinite);
+        }
+
+        private void WatchDebounceElapsed(object state)
+        {
+            try { BeginInvoke(new Action(RunAutoScan)); }
+            catch { }
+        }
+
+        private async void RunAutoScan()
+        {
+            if (IsDisposed || _autoScanRunning) return;
+            if (_busy)
+            {
+                ScheduleAutoScan(5000);
+                return;
+            }
+            if (_index.Folders.Count == 0) return;
+            _autoScanRunning = true;
+            _lastAutoScanUtc = DateTime.UtcNow;
+            SetStatus("正在更新本地库…");
+            int version = _indexVersion;
+            LibraryIndex copy = null;
+            try { copy = CloneIndex(_index); }
+            catch { }
+            if (copy == null)
+            {
+                _autoScanRunning = false;
+                return;
+            }
+            LibraryScanResult result = null;
+            string error = null;
+            try
+            {
+                result = await Task.Run(delegate
+                {
+                    return LibraryScanner.Scan(copy, _artCache, null);
+                });
+            }
+            catch (Exception ex) { error = ex.Message; }
+            _autoScanRunning = false;
+            if (!string.IsNullOrEmpty(error))
+            {
+                SetStatus("本地库更新失败");
+                return;
+            }
+            if (version != _indexVersion)
+            {
+                ScheduleAutoScan(1000);
+                return;
+            }
+            _index = copy;
+            _indexVersion++;
+            try { _store.Save(_index); }
+            catch { }
+            UpdateSummary();
+            int changed = result == null ? 0 : result.Added + result.Updated + result.Relinked;
+            SetStatus(changed > 0
+                ? "本地库已更新：新增/更新 " + changed + " 首" : "本地库已是最新");
+            if (!_watchMode && _list.SelectedCount == 0 && !_busy)
+            {
+                StartWatching();
+                RenderList();
+            }
+        }
+
+        private static LibraryIndex CloneIndex(LibraryIndex index)
+        {
+            JavaScriptSerializer serializer = new JavaScriptSerializer();
+            return serializer.Deserialize<LibraryIndex>(serializer.Serialize(index));
+        }
+
         private void AddFolder()
         {
             if (_busy) return;
@@ -2095,6 +2275,8 @@ namespace GarminMusicManager.App
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
                 _index.AddFolder(dialog.SelectedPath, true);
                 _store.Save(_index);
+                _indexVersion++;
+                StartWatching();
                 UpdateSummary();
                 Task ignored = ScanLibraryAsync();
             }
@@ -2103,6 +2285,12 @@ namespace GarminMusicManager.App
         private async Task ScanLibraryAsync()
         {
             if (_busy) return;
+            if (_autoScanRunning)
+            {
+                MessageBox.Show(this, "正在自动更新本地库，请稍候。", "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
             if (_index.Folders.Count == 0)
             {
                 MessageBox.Show(this, "请先添加一个音乐文件夹。", "Garmin Music",
@@ -2130,6 +2318,8 @@ namespace GarminMusicManager.App
                     {
                         LibraryScanResult result = await task;
                         _store.Save(_index);
+                        _indexVersion++;
+                        StartWatching();
                         dialog.Finish();
                         SetStatus("扫描完成");
                         UpdateSummary();
@@ -2178,6 +2368,8 @@ namespace GarminMusicManager.App
                 return;
             int removed = _index.RemoveFolder(target.Root);
             _store.Save(_index);
+            _indexVersion++;
+            StartWatching();
             UpdateSummary();
             ShowLocalView(LocalView.Folders);
             SetStatus("已移出 " + removed + " 首");
@@ -2230,6 +2422,12 @@ namespace GarminMusicManager.App
 
         private async Task ImportSelectedAsync()
         {
+            if (_autoScanRunning)
+            {
+                MessageBox.Show(this, "正在更新本地库，请稍候再导入。", "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
             IList<LocalTrack> tracks = GetSelectedTracks();
             if (tracks.Count == 0)
             {
@@ -2280,6 +2478,7 @@ namespace GarminMusicManager.App
             {
                 try { _store.Save(_index); }
                 catch { }
+                _indexVersion++;
                 UpdateSummary();
             }
             result.Sort(CompareFolderOrder);
@@ -2479,6 +2678,12 @@ namespace GarminMusicManager.App
             bool createPlaylist)
         {
             if (_busy) return;
+            if (_autoScanRunning)
+            {
+                MessageBox.Show(this, "正在更新本地库，请稍候再导入。", "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
             if (tracks == null || tracks.Count == 0)
             {
                 MessageBox.Show(this, "没有可导入的曲目。", "Garmin Music",
