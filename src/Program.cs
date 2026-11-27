@@ -44,7 +44,7 @@ namespace GarminMusicManager
             };
             try
             {
-                Application.Run(new GarminMusicManager.App.MainForm());
+                Application.Run(new GarminMusicManager.App.LibraryForm());
             }
             catch (Exception ex)
             {

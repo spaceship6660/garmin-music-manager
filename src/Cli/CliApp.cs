@@ -31,6 +31,10 @@ namespace GarminMusicManager.Cli
             if (args[0] == "spike-write") return SpikeCommands.Write(args);
             if (args[0] == "spike-cleanup") return SpikeCommands.Cleanup(args);
             if (args[0] == "diagnose") return Diagnose();
+            if (args[0] == "library-add") return LibraryCommands.AddFolder(args);
+            if (args[0] == "library-remove") return LibraryCommands.RemoveFolder(args);
+            if (args[0] == "library-scan") return LibraryCommands.Scan(args);
+            if (args[0] == "library-list") return LibraryCommands.List(args);
             PrintUsage();
             return 2;
         }
@@ -576,6 +580,10 @@ namespace GarminMusicManager.Cli
             Console.WriteLine("GarminMusicManager spike-write --confirm");
             Console.WriteLine("GarminMusicManager spike-cleanup --confirm");
             Console.WriteLine("GarminMusicManager diagnose");
+            Console.WriteLine("GarminMusicManager library-add --path <folder> [--flat]");
+            Console.WriteLine("GarminMusicManager library-remove --path <folder>");
+            Console.WriteLine("GarminMusicManager library-scan");
+            Console.WriteLine("GarminMusicManager library-list [--status <status>] [--limit <n>]");
         }
     }
 }

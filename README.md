@@ -4,8 +4,11 @@
 
 正常生产流程 UI 直接处于写入模式：扫描后自动检查/申请设备写许可，歌单详情里可直接删除。只读仅保留为开发调试开关（环境变量 `GMM_READONLY=1`）。写入仍经过 Express 检查、重新扫描、歌单备份和二次确认。
 
+v2 起，双击 exe 默认打开「本地音乐库」：管理电脑上的音乐文件夹，只索引、不改文件。手表清理/删除仍在侧栏「手表管理」中打开。
+
 ## 功能
 
+- 本地音乐库（v2B）：添加文件夹、增量扫描、TagLib 标签与内嵌封面、歌曲/专辑/歌手/文件夹视图、搜索/筛选/分组、移动/改名自愈；只索引，不改名/搬动/删除本地文件。
 - 只读扫描：设备、存储、`GarminDevice.xml`、曲目、歌单、歌单引用、重复组、孤儿曲目。
 - WinForms 浅色列表 UI：搜索、Ctrl/Shift 多选、存储占用条（音乐/其他/可用）、歌单/重复组/孤儿单击看详情。
 - UI 歌单删除：详情内「删除歌单…」，选择只删歌单 / 连带独占曲目 / 连带全部曲目；仅删除歌单后可在结果页或侧栏「撤销上次删除」。
@@ -24,7 +27,7 @@
 - Windows 10/11。
 - .NET Framework 4.7.2（系统自带 `csc.exe`，不需要 .NET SDK）。
 - **x86** 进程：Garmin 安装目录中的 WPD interop 程序集是 32 位。
-- 需要 Garmin Express 提供 `Interop.PortableDeviceApiLib.dll` / `Interop.PortableDeviceTypesLib.dll`（构建时复制，git 忽略）。若不在默认安装位置，设置：
+- 需要 Garmin Express 提供 `Interop.PortableDeviceApiLib.dll` / `Interop.PortableDeviceTypesLib.dll` / `TagLibSharp.dll`（构建时复制，git 忽略）。若不在默认安装位置，设置：
 
 ```bat
 set GARMIN_EXPRESS_DIR=D:\apps\Garmin\Express
@@ -42,7 +45,18 @@ build.cmd test
 
 ## 运行 UI
 
-双击 `bin\GarminMusicManager.exe`，保持手表解锁并连接 USB，并关闭 Garmin Express。
+双击 `bin\GarminMusicManager.exe` 打开「本地音乐库」，不需要连接手表。
+
+- 左下角「添加文件夹」选择音乐目录；「重新扫描音乐库」增量扫描。
+- 左侧分类：最近添加 / 歌曲 / 专辑 / 歌手 / 歌单 / 文件夹；歌曲页可切换按专辑/歌手/文件夹分组；Ctrl+1..6 快速切换。
+- 点击专辑/歌手/文件夹进入详情，左上角返回；歌曲双击在资源管理器中定位。
+- 「手表管理」打开 v1 的设备清理/删除界面；「连接诊断」检查 Express、WPD/MTP、服务、存储和写许可。
+- 本地库只索引，不改动原文件；播放、标签编辑、导入/歌单 UI 尚未实现（v2C）。
+- 本地库数据在 `%LOCALAPPDATA%\GarminMusicManager\library.json`，封面缓存在 `artcache\`；首次使用请添加自己的音乐文件夹。
+
+### 手表管理（v1）
+
+保持手表解锁并连接 USB，并关闭 Garmin Express。
 
 - 扫描完成后自动检查写许可；没有有效许可时会自动创建一个唯一命名的临时探测歌单、读回、删除并重新枚举确认，然后进入「写入就绪」。探测不会改动任何已有音乐。
 - 若写入不可用（Express 运行、设备忙、权限不足等），侧栏显示「写入不可用 · 点击重试」；此时仍可浏览。
@@ -72,6 +86,17 @@ bin\GarminMusicManager.exe diagnose
 ```
 
 `diagnose` 只读检查 Express、WPD/MTP、PnP、WPD 服务、存储读取和写许可，输出 PASS/WARN/FAIL 与修复建议；发现连接故障时退出码为 18。
+
+本地音乐库命令（不需要手表；与 UI 共用 `%LOCALAPPDATA%\GarminMusicManager\library.json`）：
+
+```bat
+bin\GarminMusicManager.exe library-add --path <folder> [--flat]
+bin\GarminMusicManager.exe library-scan
+bin\GarminMusicManager.exe library-list [--status Ok] [--limit 50]
+bin\GarminMusicManager.exe library-remove --path <folder>
+```
+
+`library-add` 默认递归；`--flat` 只扫描当前层。`library-scan` 会读标签并计算 SHA-256（用于移动/改名自愈），首次扫描可能需要等待；`--status` 接受 `Ok` / `Missing` / `Offline` / `CloudOnly` / `Unreadable` / `Suspicious`。
 
 写路径验证（必须先成功，签发 2 小时写许可）：
 
@@ -172,6 +197,7 @@ bin\GarminMusicManager.exe clean --orphans --confirm
 - 存储条实测：音乐 5.5 GB / 其他 10.4 GB / 可用 13.0 GB。
 - 2026-11-26 后续：用户通过 UI `all` 模式手动删除了「网易云26-11-20日推30首」（30 首），这是用户主动操作，不是异常；当前设备基线为 **607 曲目 / 8 歌单 / 331 条 / 0 未解析**。该次删除约 2 分钟，促成批量删除/一次复核优化与新进度窗。
 - **2026-11-27 M0 写入验证**：`spike-write` 成功创建目录、两个 WAV（带 Audio 内容类型与不设置内容类型）和两个歌单；两种 WAV 读回字节一致，均可播放。`0:/MUSIC/...` 与 `Music\...` 两种歌单写法都被手表规范化为大写 `0:/MUSIC/...`；拔插后手表可见。`spike-cleanup` 删除 2 文件 / 1 目录 / 2 歌单，基线恢复 **608 曲目 / 8 歌单 / 332 条 / 0 未解析**。本轮只完成写入能力与 spike；本地库、导入、歌单 UI 尚未实现。
+- **2026-11-27 v2B 本地库**：61 个离线测试通过；扫描、移动/改名自愈、文件名回退、存储/损坏 JSON 恢复有覆盖。UI 用临时 WAV 演示库验证了歌曲宽列表、44px 封面、专辑/歌手/文件夹分类、专辑详情、搜索/筛选/分组和 Ctrl+1..6；演示数据与截图已清理，当前本地库为空，需自行添加音乐文件夹。
 
 ## 退出码
 
@@ -206,5 +232,8 @@ bin\GarminMusicManager.exe clean --orphans --confirm
 - 备份不含音频，删除音轨不可恢复；UI 的「撤销上次删除」只对没有删除任何曲目的操作有效。
 - 封面不读取：637 首歌分布在 451 个目录，逐目录读 WPD 缩略图会让首屏等待数分钟。
 - 不处理 DRM；WMA 不在支持列表内；只写 MP3/M4A/AAC/WAV 与 M3U/M3U8 到 `Music`。
+- 本地库只索引：不播放、不编辑标签/封面、不转码；歌单与导入 UI 在 v2C。
+- 本地库首次扫描会对新增/变化文件计算 SHA-256，曲目多时需要等待；封面只读内嵌图，不联网抓取。
+- 本地库的歌手/专辑按标签聚合；标签读不出时按文件名和父文件夹回退，结果可能不准确。
 - UI 目前只接了歌单删除；重复/孤儿清理仍通过 CLI。生产默认写入模式，开发只读需 `GMM_READONLY=1`。
 - UI 启动时若没有有效写许可，会自动执行一次临时探测（创建/读回/删除），会短暂写手表；探测不触碰已有文件。
