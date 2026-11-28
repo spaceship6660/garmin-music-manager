@@ -110,9 +110,6 @@ namespace GarminMusicManager.App
             ".mp3", ".m4a", ".mp4", ".m4b", ".aac", ".adts", ".wav", ".flac", ".ogg", ".wma"
         };
 
-        [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
-        private static extern int StrCmpLogicalW(string x, string y);
-
         [DllImport("user32.dll")]
         private static extern bool ReleaseCapture();
 
@@ -3042,7 +3039,7 @@ namespace GarminMusicManager.App
                 _indexVersion++;
                 UpdateSummary();
             }
-            result.Sort(CompareFolderOrder);
+            FolderTrackOrder.Sort(result);
             return result;
         }
 
@@ -3140,19 +3137,6 @@ namespace GarminMusicManager.App
                         .Replace("-", "").ToLowerInvariant();
             }
             catch { return ""; }
-        }
-
-        private static int CompareFolderOrder(LocalTrack a, LocalTrack b)
-        {
-            int cmp;
-            try
-            {
-                cmp = StrCmpLogicalW(Path.GetFileName(a.Path) ?? "",
-                    Path.GetFileName(b.Path) ?? "");
-            }
-            catch { cmp = 0; }
-            if (cmp != 0) return cmp;
-            return string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase);
         }
 
         private IList<LocalTrack> GetSelectedTracks()
