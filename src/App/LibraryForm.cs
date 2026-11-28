@@ -6,6 +6,7 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -59,6 +60,7 @@ namespace GarminMusicManager.App
         private UiButton _importButton;
         private UiButton _importPlaylistButton;
         private UiButton _addPlaylistButton;
+        private UiButton _deleteLocalButton;
         private UiButton _deviceDetailButton;
         private UiButton _deletePlaylistButton;
         private UiButton _undoDeleteButton;
@@ -778,6 +780,18 @@ namespace GarminMusicManager.App
             _addPlaylistButton.HoverColor = Theme.Selection;
             actions.Controls.Add(_addPlaylistButton);
 
+            _deleteLocalButton = new UiButton();
+            _deleteLocalButton.Text = "删除本地…";
+            _deleteLocalButton.Ghost = true;
+            _deleteLocalButton.Width = 100;
+            _deleteLocalButton.Height = 32;
+            _deleteLocalButton.Enabled = false;
+            _deleteLocalButton.Visible = false;
+            _deleteLocalButton.ForeColor = Theme.Danger;
+            _deleteLocalButton.HoverColor = Theme.AccentSoft;
+            _deleteLocalButton.Click += async delegate { await DeleteLocalSelectedAsync(); };
+            actions.Controls.Add(_deleteLocalButton);
+
             _deviceDetailButton = new UiButton();
             _deviceDetailButton.Text = "查看详情";
             _deviceDetailButton.Ghost = true;
@@ -902,6 +916,7 @@ namespace GarminMusicManager.App
             if (_importPlaylistButton != null) _importPlaylistButton.Visible = false;
             if (_importButton != null) _importButton.Visible = false;
             if (_addPlaylistButton != null) _addPlaylistButton.Visible = false;
+            if (_deleteLocalButton != null) _deleteLocalButton.Visible = false;
             if (_deviceDetailButton != null) _deviceDetailButton.Visible = true;
             if (_backButton != null) _backButton.Visible = false;
             SetLocalNavSelected(false);
@@ -2539,6 +2554,7 @@ namespace GarminMusicManager.App
                     ? "未选择设备内容" : "已选 " + deviceCount + " 项";
                 _importButton.Enabled = false;
                 _addPlaylistButton.Enabled = false;
+                if (_deleteLocalButton != null) _deleteLocalButton.Visible = false;
                 if (_removeFolderButton != null) _removeFolderButton.Visible = false;
                 if (_folderRemoveButton != null) _folderRemoveButton.Visible = false;
                 if (_clearSelectionButton != null)
@@ -2612,6 +2628,11 @@ namespace GarminMusicManager.App
                 _selectionLabel.Text = count == 0 ? "未选择歌曲" : "已选 " + count + " 首";
             _importButton.Enabled = count > 0 && !_busy;
             _importButton.Visible = true;
+            if (_deleteLocalButton != null)
+            {
+                _deleteLocalButton.Visible = count > 0;
+                _deleteLocalButton.Enabled = count > 0 && !_busy && !_autoScanRunning;
+            }
             _addPlaylistButton.Enabled = false;
             _addPlaylistButton.Visible = !folderRootView && !folderDetailView;
         }
@@ -2997,6 +3018,197 @@ namespace GarminMusicManager.App
             bool folderSelection = folderRows > 0 && folderRows == _list.SelectedItems.Count;
             await ImportTracksAsync(tracks, SuggestedPlaylistName(groups, folderSelection),
                 folderSelection, groups);
+        }
+
+        private async Task DeleteLocalSelectedAsync()
+        {
+            if (_busy) return;
+            if (_autoScanRunning)
+            {
+                MessageBox.Show(this, "正在更新本地库，请稍候再删除。", "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            LocalDeleteSelection selection = CollectLocalDeleteSelection();
+            if (selection.Tracks.Count == 0 && selection.Folders.Count == 0
+                && selection.WatchedRoots.Count == 0)
+            {
+                MessageBox.Show(this, "先在本机列表里勾选歌曲、专辑、歌手或文件夹。", "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            LocalDeletePlan plan;
+            try
+            {
+                plan = LocalDeletePlanner.Build(_index, selection);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "无法生成删除计划：\n" + ex.Message, "未执行删除",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (!string.IsNullOrEmpty(plan.BlockedReason))
+            {
+                MessageBox.Show(this, plan.BlockedReason, "无法删除",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (plan.IsEmpty)
+            {
+                MessageBox.Show(this, "没有可删除的内容。", "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            using (DeleteLocalDialog dialog = new DeleteLocalDialog(plan))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                await ExecuteLocalDeleteAsync(plan, dialog.Permanent);
+            }
+        }
+
+        private LocalDeleteSelection CollectLocalDeleteSelection()
+        {
+            LocalDeleteSelection selection = new LocalDeleteSelection();
+            if (_list == null) return selection;
+            foreach (LibraryListRow row in _list.SelectedItems)
+            {
+                if (row.IsGroupHeader) continue;
+                LocalTrack track = row.Tag as LocalTrack;
+                if (track != null)
+                {
+                    selection.Tracks.Add(track);
+                    continue;
+                }
+                AlbumEntry album = row.Tag as AlbumEntry;
+                if (album != null)
+                {
+                    selection.Tracks.AddRange(album.Tracks);
+                    continue;
+                }
+                ArtistEntry artist = row.Tag as ArtistEntry;
+                if (artist != null)
+                {
+                    selection.Tracks.AddRange(artist.Tracks);
+                    continue;
+                }
+                LibraryFolder folder = row.Tag as LibraryFolder;
+                if (folder != null)
+                {
+                    selection.WatchedRoots.Add(folder);
+                    continue;
+                }
+                string folderPath = row.Tag as string;
+                if (folderPath != null) selection.Folders.Add(folderPath);
+            }
+            return selection;
+        }
+
+        private async Task ExecuteLocalDeleteAsync(LocalDeletePlan plan, bool permanent)
+        {
+            if (_busy) return;
+            _busy = true;
+            UpdateSelectionSummary();
+            LocalDeleteResult result = null;
+            string error = null;
+            try
+            {
+                using (BusyDialog busy = new BusyDialog("正在删除本地文件",
+                    permanent ? "永久删除，无法恢复" : "文件会移到回收站", true))
+                {
+                    busy.Shown += async delegate
+                    {
+                        try
+                        {
+                            result = await Task.Run((Func<LocalDeleteResult>)delegate
+                            {
+                                return LocalDeleteService.Execute(plan, permanent,
+                                    new ShellFileDeleter(),
+                                    delegate(LocalDeleteProgress progress)
+                                    {
+                                        busy.Report(progress.Stage, progress.Current,
+                                            progress.Total);
+                                    },
+                                    delegate { return busy.CancelRequested; });
+                            });
+                        }
+                        catch (Exception ex) { error = ex.Message; }
+                        finally { busy.Finish(); }
+                    };
+                    busy.ShowDialog(this);
+                }
+            }
+            finally
+            {
+                _busy = false;
+                UpdateSelectionSummary();
+            }
+
+            if (result == null)
+            {
+                MessageBox.Show(this, "删除失败：" + (error ?? "未知错误"), "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            int removed = 0;
+            try
+            {
+                removed = LocalDeleteService.ApplyIndex(plan, result, _index);
+                _indexVersion++;
+                _store.Save(_index);
+            }
+            catch (Exception ex)
+            {
+                error = "文件已删除，但更新本地库失败：" + ex.Message;
+            }
+            StartWatching();
+
+            if (_detailType == "folder" && !Directory.Exists(_detailFolder))
+            {
+                ShowLocalView(LocalView.Folders);
+                UpdateSummary();
+            }
+            else
+            {
+                UpdateSummary();
+                RenderList();
+            }
+            UpdateSelectionSummary();
+            SetStatus("本地删除完成：移出 " + removed + " 首记录");
+            ShowLocalDeleteResult(plan, result, removed, permanent, error);
+        }
+
+        private void ShowLocalDeleteResult(LocalDeletePlan plan, LocalDeleteResult result,
+            int removed, bool permanent, string error)
+        {
+            StringBuilder message = new StringBuilder();
+            message.AppendLine(result.Cancelled ? "删除已取消。" : "本地删除完成。");
+            message.AppendLine("移出本地库记录 " + removed + " 首");
+            message.AppendLine(permanent ? "文件已永久删除。" : "文件已移到回收站。");
+            if (result.Failed.Count > 0)
+            {
+                message.AppendLine("失败 " + result.Failed.Count + " 项：");
+                int shown = 0;
+                foreach (LocalDeleteFailure failure in result.Failed)
+                {
+                    if (shown >= 8)
+                    {
+                        message.AppendLine("…");
+                        break;
+                    }
+                    message.AppendLine("· " + failure.Path);
+                    message.AppendLine("  " + failure.Error);
+                    shown++;
+                }
+            }
+            if (!string.IsNullOrEmpty(error)) message.AppendLine("错误：" + error);
+            message.AppendLine();
+            message.AppendLine("手表上的曲目和歌单没有改变。");
+            if (!permanent && plan.WatchedRoots.Count > 0)
+                message.AppendLine("监视文件夹已从本地库移出；从回收站恢复后需要重新添加该文件夹。");
+            MessageBox.Show(this, message.ToString(), "本地删除", MessageBoxButtons.OK,
+                result.Failed.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
         }
 
         private IList<LocalTrack> ResolveFolderTracks(string folder)
