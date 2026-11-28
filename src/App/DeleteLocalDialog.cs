@@ -93,8 +93,8 @@ namespace GarminMusicManager.App
             _recycle.ForeColor = Theme.Fg2;
             _recycle.AutoSize = true;
             _recycle.Location = new Point(14, 10);
-            _recycle.Checked = _plan.CanRecycle;
-            _recycle.Enabled = _plan.CanRecycle;
+            _recycle.Checked = _plan.CanRecycle && _plan.HasDiskTargets;
+            _recycle.Enabled = _plan.CanRecycle && _plan.HasDiskTargets;
             _recycle.CheckedChanged += delegate { UpdateOptions(); };
             options.Controls.Add(_recycle);
 
@@ -104,7 +104,8 @@ namespace GarminMusicManager.App
             _permanent.ForeColor = Theme.Danger;
             _permanent.AutoSize = true;
             _permanent.Location = new Point(230, 10);
-            _permanent.Checked = !_plan.CanRecycle;
+            _permanent.Checked = _plan.HasDiskTargets && !_plan.CanRecycle;
+            _permanent.Enabled = _plan.HasDiskTargets;
             _permanent.CheckedChanged += delegate { UpdateOptions(); };
             options.Controls.Add(_permanent);
 
@@ -118,9 +119,11 @@ namespace GarminMusicManager.App
             options.Controls.Add(_confirm);
 
             _modeNote = new Label();
-            _modeNote.Text = _plan.CanRecycle
-                ? "回收站中的文件可由系统恢复，但本地库记录不会自动回来。"
-                : "当前路径没有可靠回收站，只能永久删除。";
+            _modeNote.Text = !_plan.HasDiskTargets
+                ? "没有可删除的磁盘文件，只移出本地库记录。"
+                : _plan.CanRecycle
+                    ? "回收站中的文件可由系统恢复，但本地库记录不会自动回来。"
+                    : "当前路径没有可靠回收站，只能永久删除。";
             _modeNote.Font = Theme.Micro;
             _modeNote.ForeColor = _plan.CanRecycle ? Theme.Fg4 : Theme.Danger;
             _modeNote.AutoSize = false;
@@ -172,7 +175,11 @@ namespace GarminMusicManager.App
         private string WarningText()
         {
             string text = "只删除电脑上的文件；手表上的曲目和歌单不会删除。\r\n";
-            if (_plan.HasFolderTargets)
+            if (!_plan.HasDiskTargets)
+            {
+                text += "没有可删除的磁盘文件，只移出本地库记录。\r\n";
+            }
+            else if (_plan.HasFolderTargets)
             {
                 text += "文件夹会连同封面、歌词等所有内容一起删除。\r\n";
                 if (_plan.WatchedRoots.Count > 0)
@@ -214,6 +221,15 @@ namespace GarminMusicManager.App
 
         private void UpdateOptions()
         {
+            if (!_plan.HasDiskTargets)
+            {
+                _confirm.Visible = false;
+                _confirm.Checked = false;
+                _delete.Enabled = true;
+                _modeNote.Text = "没有可删除的磁盘文件，只移出本地库记录。";
+                _modeNote.ForeColor = Theme.Fg4;
+                return;
+            }
             bool permanent = _permanent.Checked;
             _confirm.Visible = permanent;
             _confirm.Enabled = permanent;

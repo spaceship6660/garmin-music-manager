@@ -2814,6 +2814,7 @@ namespace GarminMusicManager.App
             try { _store.Save(_index); }
             catch { }
             UpdateSummary();
+            if (!_watchMode) UpdateSelectionSummary();
             int changed = result == null ? 0 : result.Added + result.Updated + result.Relinked;
             SetStatus(changed > 0
                 ? "本地库已更新：新增/更新 " + changed + " 首" : "本地库已是最新");
@@ -3183,9 +3184,13 @@ namespace GarminMusicManager.App
             int removed, bool permanent, string error)
         {
             StringBuilder message = new StringBuilder();
-            message.AppendLine(result.Cancelled ? "删除已取消。" : "本地删除完成。");
+            message.AppendLine(result.Cancelled
+                ? "删除已取消；未处理的文件保持原样。" : "本地删除完成。");
             message.AppendLine("移出本地库记录 " + removed + " 首");
-            message.AppendLine(permanent ? "文件已永久删除。" : "文件已移到回收站。");
+            if (!plan.HasDiskTargets)
+                message.AppendLine("没有可删除的磁盘文件，只移出了本地库记录。");
+            else
+                message.AppendLine(permanent ? "文件已永久删除。" : "文件已移到回收站。");
             if (result.Failed.Count > 0)
             {
                 message.AppendLine("失败 " + result.Failed.Count + " 项：");

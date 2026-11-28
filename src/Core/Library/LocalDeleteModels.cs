@@ -66,6 +66,11 @@ namespace GarminMusicManager.Core.Library
                     && WatchedRoots.Count == 0;
             }
         }
+
+        public bool HasDiskTargets
+        {
+            get { return Files.Count > 0 || Folders.Count > 0; }
+        }
     }
 
     public sealed class LocalDeleteFailure
