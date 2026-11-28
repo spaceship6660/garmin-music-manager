@@ -191,7 +191,7 @@ namespace GarminMusicManager.App
             List<LocalDeleteTarget> targets = new List<LocalDeleteTarget>(_plan.Targets);
             targets.Sort(delegate(LocalDeleteTarget a, LocalDeleteTarget b)
             {
-                int kind = a.Kind.CompareTo(b.Kind);
+                int kind = b.Kind.CompareTo(a.Kind);
                 if (kind != 0) return kind;
                 return string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase);
             });
