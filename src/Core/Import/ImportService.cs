@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -20,6 +21,7 @@ namespace GarminMusicManager.Core.Import
             if (session == null) throw new ArgumentNullException("session");
             if (paths == null) throw new ArgumentNullException("paths");
 
+            Stopwatch watch = Stopwatch.StartNew();
             ImportResult result = new ImportResult();
             IList<ImportItem> importable = plan.Importable;
             result.Skipped = plan.Items.Count - importable.Count;
@@ -33,6 +35,7 @@ namespace GarminMusicManager.Core.Import
                     throw new InvalidOperationException("Media root not found: " + paths.TrackRoot);
             }
 
+            List<PendingWrite> pending = new List<PendingWrite>();
             int index = 0;
             foreach (ImportItem item in importable)
             {
@@ -80,30 +83,19 @@ namespace GarminMusicManager.Core.Import
                                     item.Local.DisplayTitle());
                             });
                     }
-                    WpdEntry created = Find(snapshot, item.TargetPath);
-                    if (created == null) created = WpdLookup.Find(session, item.TargetPath);
-                    if (created == null || created.Size != (ulong)local.Length)
-                        throw new InvalidOperationException(
-                            "Write verification failed: " + item.TargetPath);
-                    if (string.IsNullOrEmpty(created.ObjectId)) created.ObjectId = writtenId;
-                    snapshot[Normalize(item.TargetPath)] = created;
+                    WpdEntry written = new WpdEntry();
+                    written.ObjectId = writtenId;
+                    written.ParentId = parent.ObjectId;
+                    written.Name = name;
+                    written.OriginalFileName = name;
+                    written.Path = item.TargetPath;
+                    written.Size = (ulong)local.Length;
+                    written.IsFolder = false;
+                    snapshot[Normalize(item.TargetPath)] = written;
 
                     outcome.Success = true;
                     outcome.DevicePath = item.TargetPath;
-                    result.Succeeded++;
-                    result.BytesWritten += local.Length;
-                    if (ledger != null)
-                    {
-                        DeviceCopy copy = new DeviceCopy();
-                        copy.ContentHash = item.Local.ContentHash;
-                        copy.TrackId = item.Local.TrackId;
-                        copy.DevicePath = item.TargetPath;
-                        copy.Size = local.Length;
-                        copy.DurationTicks = item.Local.DurationTicks;
-                        copy.ImportedAtUtcTicks = DateTime.UtcNow.Ticks;
-                        copy.LastVerifiedAtUtcTicks = DateTime.UtcNow.Ticks;
-                        ledger.Upsert(copy);
-                    }
+                    pending.Add(new PendingWrite(outcome, local.Length));
                 }
                 catch (Exception ex)
                 {
@@ -122,6 +114,8 @@ namespace GarminMusicManager.Core.Import
                 }
                 result.Outcomes.Add(outcome);
             }
+
+            VerifyWrites(session, pending, result, ledger);
 
             if (!result.Cancelled && string.IsNullOrEmpty(result.Error)
                 && plan.Options != null && plan.Options.CreatePlaylist)
@@ -172,9 +166,65 @@ namespace GarminMusicManager.Core.Import
             }
             OperationLog.Write("import", session.DeviceName,
                 "files=" + importable.Count + " ok=" + result.Succeeded
-                + " failed=" + result.Failed + " playlist=" + result.PlaylistName,
+                + " failed=" + result.Failed + " playlist=" + result.PlaylistName
+                + " ms=" + watch.ElapsedMilliseconds,
                 result.Error ?? "OK");
             return result;
+        }
+
+        private static void VerifyWrites(IWpdSession session, IList<PendingWrite> pending,
+            ImportResult result, DeviceLedger ledger)
+        {
+            if (pending == null || pending.Count == 0) return;
+            Dictionary<string, WpdEntry> entries = null;
+            string lookupError = null;
+            try { entries = Snapshot(session); }
+            catch (Exception ex) { lookupError = Describe(ex); }
+            if (entries == null && string.IsNullOrEmpty(result.Error))
+                result.Error = "写入后复核失败：" + lookupError;
+            foreach (PendingWrite write in pending)
+            {
+                ImportOutcome outcome = write.Outcome;
+                WpdEntry found = null;
+                if (entries != null)
+                    entries.TryGetValue(Normalize(outcome.DevicePath), out found);
+                if (found == null || found.Size != (ulong)write.Size)
+                {
+                    outcome.Success = false;
+                    outcome.Error = entries == null
+                        ? "写入后复核失败：" + lookupError
+                        : "写入后复核失败：" + outcome.DevicePath;
+                    result.Failed++;
+                    if (found != null) TryCleanup(session, outcome.DevicePath);
+                    continue;
+                }
+                result.Succeeded++;
+                result.BytesWritten += write.Size;
+                if (ledger != null)
+                {
+                    DeviceCopy copy = new DeviceCopy();
+                    copy.ContentHash = outcome.Item.Local.ContentHash;
+                    copy.TrackId = outcome.Item.Local.TrackId;
+                    copy.DevicePath = outcome.DevicePath;
+                    copy.Size = write.Size;
+                    copy.DurationTicks = outcome.Item.Local.DurationTicks;
+                    copy.ImportedAtUtcTicks = DateTime.UtcNow.Ticks;
+                    copy.LastVerifiedAtUtcTicks = DateTime.UtcNow.Ticks;
+                    ledger.Upsert(copy);
+                }
+            }
+        }
+
+        private sealed class PendingWrite
+        {
+            public ImportOutcome Outcome;
+            public long Size;
+
+            public PendingWrite(ImportOutcome outcome, long size)
+            {
+                Outcome = outcome;
+                Size = size;
+            }
         }
 
         private static WpdEntry EnsureFolder(IWpdSession session,

@@ -282,8 +282,8 @@ DeviceCopy {
 
 - 预检：单实例、拒绝 Express、写 approval（复用 v1）、设备/存储绑定、剩余空间、根目录可信。
 - 目录：目标 `TrackRoot\AlbumArtist\Album\FileName`；缺失目录逐级创建（`CreateObjectWithPropertiesOnly`），大小写不敏感查找，创建后枚举确认。
-- 文件：`CreateObjectWithPropertiesAndData` 流式写入，256KB 分块；设置 parent/name/original name/size/content type/format；`Commit`；重新枚举确认对象存在且大小一致。
-- 校验：大小一致为成功；可选「严格校验」读回 SHA-256（慢，默认关）。
+- 文件：`CreateObjectWithPropertiesAndData` 流式写入，256KB 分块；设置 parent/name/original name/size/content type/format；`Commit`。
+- 校验：整批写完后只重新枚举一次，统一确认对象存在且大小一致；不再每首全表枚举。可选「严格校验」读回 SHA-256（慢，默认关）。
 - 失败：记录 WPD HRESULT/阶段；尝试删除本次创建的部分对象；`OUTCOME_UNKNOWN` 时停止该批，不盲目重放。
 - 重试：读操作指数退避；写操作仅在能确认未生效时重试一次。
 - 取消：当前文件完成/清理后停止；已完成保留；不写未完成歌单。

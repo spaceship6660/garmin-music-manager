@@ -17,6 +17,7 @@ namespace GarminMusicManager.Tests
         private readonly Dictionary<string, byte[]> _files = new Dictionary<string, byte[]>();
         private readonly List<WpdEntry> _entries = new List<WpdEntry>();
         private int _next = 1;
+        public int EnumerateCalls;
         public readonly HashSet<string> FailDeletes = new HashSet<string>();
         public readonly HashSet<string> DeleteThenFail = new HashSet<string>();
         public readonly HashSet<string> FailWrites = new HashSet<string>();
@@ -25,7 +26,7 @@ namespace GarminMusicManager.Tests
 
         public void Open(string pnpDeviceId) { }
 
-        public IList<WpdEntry> EnumerateAll() { return _entries; }
+        public IList<WpdEntry> EnumerateAll() { EnumerateCalls++; return _entries; }
 
         public void AddEntry(WpdEntry e)
         {

@@ -314,6 +314,42 @@ namespace GarminMusicManager.Tests
         }
 
         [Test]
+        public static void ImportVerifiesWritesOncePerBatch()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "gmm-import-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                FakeWpdSession fake = Device();
+                ImportPlan plan = new ImportPlan();
+                plan.Options.CreatePlaylist = true;
+                plan.Options.PlaylistName = "Batch";
+                for (int i = 0; i < 6; i++)
+                {
+                    LocalTrack track = Local(dir, "t" + i + ".mp3",
+                        new byte[] { (byte)(i + 1) });
+                    ImportItem item = new ImportItem();
+                    item.Local = track;
+                    item.Status = ImportItemStatus.New;
+                    item.TargetPath = "Music\\Artist\\Album\\t" + i + ".mp3";
+                    item.Size = track.Size;
+                    plan.Items.Add(item);
+                }
+
+                ImportResult result = ImportService.Execute(plan, fake, Paths(), null, null, null);
+                int calls = fake.EnumerateCalls;
+                Check.Equal(6, result.Succeeded, "succeeded");
+                Check.True(calls <= 6, "enumerations=" + calls);
+                Check.True(FindByPath(fake, "Music\\Batch.m3u8") != null, "playlist");
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); }
+                catch { }
+            }
+        }
+
+        [Test]
         public static void DuplicateInSecondPlaylistResolvesFirstImport()
         {
             string dir = Path.Combine(Path.GetTempPath(), "gmm-import-" + Guid.NewGuid().ToString("N"));
