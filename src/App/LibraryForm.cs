@@ -42,6 +42,7 @@ namespace GarminMusicManager.App
         private Task _staleDeviceScan;
         private const int DeviceScanTimeoutSeconds = 180;
         private PlaylistIndex _deviceIndex;
+        private PlaylistInfo _devicePlaylistDetail;
         private string _detailType;
         private string _detailName;
         private string _detailArtist;
@@ -67,6 +68,7 @@ namespace GarminMusicManager.App
         private UiButton _deviceDetailButton;
         private UiButton _deletePlaylistButton;
         private UiButton _undoDeleteButton;
+        private UiButton _deviceTracksDeleteButton;
         private UiButton _folderRemoveButton;
         private UiButton _clearSelectionButton;
         private Label _selectionLabel;
@@ -884,6 +886,17 @@ namespace GarminMusicManager.App
             _undoDeleteButton.Click += async delegate { await UndoLastDeleteAsync(_lastUndo); };
             actions.Controls.Add(_undoDeleteButton);
 
+            _deviceTracksDeleteButton = new UiButton();
+            _deviceTracksDeleteButton.Text = "删除曲目…";
+            _deviceTracksDeleteButton.Ghost = true;
+            _deviceTracksDeleteButton.Width = 100;
+            _deviceTracksDeleteButton.Height = 32;
+            _deviceTracksDeleteButton.Visible = false;
+            _deviceTracksDeleteButton.ForeColor = Theme.Danger;
+            _deviceTracksDeleteButton.HoverColor = Theme.AccentSoft;
+            _deviceTracksDeleteButton.Click += async delegate { await DeleteDeviceTracksAsync(); };
+            actions.Controls.Add(_deviceTracksDeleteButton);
+
             _folderRemoveButton = new UiButton();
             _folderRemoveButton.Text = "移出选中文件夹";
             _folderRemoveButton.Ghost = true;
@@ -1004,12 +1017,14 @@ namespace GarminMusicManager.App
             if (_deviceBusy) return;
             _watchMode = true;
             _deviceView = view;
+            _devicePlaylistDetail = null;
             if (_deviceList != null) _deviceList.Visible = true;
             if (_list != null) _list.Visible = false;
             if (_chips != null) _chips.Visible = false;
             if (_groupBox != null) _groupBox.Visible = false;
             if (_removeFolderButton != null) _removeFolderButton.Visible = false;
             if (_importPlaylistButton != null) _importPlaylistButton.Visible = false;
+            if (_newPlaylistButton != null) _newPlaylistButton.Visible = false;
             if (_importButton != null) _importButton.Visible = false;
             if (_addPlaylistButton != null) _addPlaylistButton.Visible = false;
             if (_deleteLocalButton != null) _deleteLocalButton.Visible = false;
@@ -1057,11 +1072,72 @@ namespace GarminMusicManager.App
             RenderDeviceView();
         }
 
+        private void RenderDevicePlaylistDetail()
+        {
+            PlaylistInfo current = FindDevicePlaylist(_devicePlaylistDetail.File.Path);
+            if (current == null)
+            {
+                _devicePlaylistDetail = null;
+                RenderDeviceView();
+                return;
+            }
+            _devicePlaylistDetail = current;
+            _backButton.Visible = true;
+            _title.Location = new Point(34, 0);
+            _subtitle.Location = new Point(35, 32);
+            _deviceList.SetColumns("专辑", "时长", "大小", 120, 78, 84);
+            _deviceList.ActivateOnClick = false;
+            List<ListRow> rows = new List<ListRow>();
+            int missing = 0;
+            foreach (PlaylistEntry entry in current.Entries)
+            {
+                TrackInfo track = entry.Track;
+                if (track != null)
+                {
+                    if (!MatchDeviceTrack(track)) continue;
+                    ListRow row = new ListRow();
+                    row.Tag = track;
+                    row.Title = track.Title;
+                    row.Subtitle = string.IsNullOrEmpty(track.Artist)
+                        ? "未知艺人" : track.Artist;
+                    row.Col1 = string.IsNullOrEmpty(track.Album) ? "—" : track.Album;
+                    row.Col2 = Theme.FormatDuration(track.DurationTicks);
+                    row.Col3 = Theme.FormatBytes((long)track.Size);
+                    rows.Add(row);
+                    continue;
+                }
+                missing++;
+                if (_search.Length > 0) continue;
+                ListRow gap = new ListRow();
+                string raw = entry.RawPath.Length > 0 ? entry.RawPath : entry.Path;
+                gap.Title = "（缺失）" + Path.GetFileName(raw);
+                gap.Subtitle = entry.Path.Length > 0 ? entry.Path : raw;
+                gap.Col1 = "—";
+                gap.Col2 = "—";
+                gap.Col3 = "缺失";
+                gap.Col3Color = Theme.Danger;
+                rows.Add(gap);
+            }
+            _deviceList.EmptyTitle = "歌单里没有曲目";
+            _deviceList.EmptySubtitle = "导入歌曲时可同时创建歌单";
+            _deviceList.SetRows(rows);
+            _title.Text = "歌单 · " + current.Name;
+            _subtitle.Text = _deviceSnapshot.Name + " · " + current.File.Path;
+            _countLabel.Text = current.Entries.Count + " 首"
+                + (missing > 0 ? " · 缺 " + missing + " 条" : "");
+            SetWatchNavSelected(_deviceView);
+            SetLocalNavSelected(false);
+            UpdateSelectionSummary();
+        }
+
         private void RenderDeviceView()
         {
             if (_deviceList == null) return;
             _deviceList.Visible = true;
             if (_list != null) _list.Visible = false;
+            if (_backButton != null) _backButton.Visible = false;
+            _title.Location = new Point(0, 0);
+            _subtitle.Location = new Point(1, 32);
             if (_deviceSnapshot == null || _deviceSnapshot.Report == null)
             {
                 _deviceList.SetColumns("时长", "大小", "引用", 72, 84, 64);
@@ -1079,6 +1155,11 @@ namespace GarminMusicManager.App
 
             ScanReport report = _deviceSnapshot.Report;
             if (_deviceIndex == null) _deviceIndex = PlaylistIndex.Build(report.Playlists);
+            if (_devicePlaylistDetail != null)
+            {
+                RenderDevicePlaylistDetail();
+                return;
+            }
             List<ListRow> rows = new List<ListRow>();
             if (_deviceView == DeviceView.Tracks)
             {
@@ -1218,7 +1299,7 @@ namespace GarminMusicManager.App
             return row;
         }
 
-        private void OpenDeviceDetail(object tag)
+        private async void OpenDeviceDetail(object tag)
         {
             TrackInfo track = tag as TrackInfo;
             PlaylistInfo playlist = tag as PlaylistInfo;
@@ -1257,45 +1338,8 @@ namespace GarminMusicManager.App
 
             if (playlist != null)
             {
-                long ticks = 0;
-                List<InfoRow> rows = new List<InfoRow>();
-                foreach (PlaylistEntry entry in playlist.Entries)
-                {
-                    InfoRow row = new InfoRow();
-                    if (entry.Track != null)
-                    {
-                        ticks += entry.Track.DurationTicks;
-                        row.Title = entry.Track.Title;
-                        row.Subtitle = entry.Path;
-                        row.Meta = Theme.FormatDuration(entry.Track.DurationTicks);
-                    }
-                    else
-                    {
-                        row.Title = "（未解析）" + entry.RawPath;
-                        row.Subtitle = entry.Path.Length > 0 ? entry.Path : entry.RawPath;
-                    }
-                    if (entry.IsDangling)
-                    {
-                        row.Badge = "缺失";
-                        row.BadgeColor = Theme.Danger;
-                        row.Subtitle = entry.RawPath + " · 文件不存在";
-                    }
-                    else if (entry.IsAmbiguous)
-                    {
-                        row.Badge = "歧义";
-                        row.BadgeColor = Theme.Amber;
-                        row.Subtitle = entry.Path + " · 路径存在多个匹配";
-                    }
-                    rows.Add(row);
-                }
-                string meta = "曲目   " + playlist.Entries.Count + " 首"
-                    + "\n总时长   " + Theme.FormatDuration(ticks)
-                    + "\n缺失   " + CountDanglingDevice(playlist) + " 条";
-                using (DetailDialog dialog = new DetailDialog("歌单详情", playlist.Name,
-                    playlist.Entries.Count + " 首曲目", meta,
-                    "文件   " + playlist.File.Path, InitialOf(playlist.Name, playlist.Name),
-                    "曲目（" + playlist.Entries.Count + "）", rows))
-                    dialog.ShowDialog(this);
+                _devicePlaylistDetail = playlist;
+                RenderDeviceView();
                 return;
             }
 
@@ -1307,9 +1351,23 @@ namespace GarminMusicManager.App
                 {
                     bool keeper = ReferenceEquals(member, group.Keeper);
                     if (!keeper) savings += (long)member.Size;
+                    List<string> references = new List<string>();
+                    if (_deviceIndex != null)
+                    {
+                        foreach (string playlistPath in
+                            _deviceIndex.GetPlaylistsReferencing(member.Path))
+                        {
+                            PlaylistInfo owner = FindDevicePlaylist(playlistPath);
+                            references.Add(owner != null ? owner.Name
+                                : Path.GetFileName(playlistPath));
+                        }
+                    }
+                    string referenced = references.Count == 0
+                        ? "未被歌单引用"
+                        : "引用歌单：" + string.Join("、", references.ToArray());
                     InfoRow row = new InfoRow();
                     row.Title = member.Title;
-                    row.Subtitle = member.Path;
+                    row.Subtitle = referenced + " · " + member.Path;
                     row.Meta = Theme.FormatBytes((long)member.Size);
                     row.Badge = keeper ? "保留" : "候选删除";
                     row.BadgeColor = keeper ? Theme.Green : Theme.Fg3;
@@ -1318,12 +1376,20 @@ namespace GarminMusicManager.App
                 string meta = "相同   " + group.Tracks.Count + " 首 · 大小与时长一致"
                     + "\n可省   " + Theme.FormatBytes(savings)
                     + "\n校验   " + (group.Verified ? "已通过 SHA-256" : "删除前会做 SHA-256");
+                bool deleteRequested = false;
                 using (DetailDialog dialog = new DetailDialog("重复组详情", group.Keeper.Title,
                     string.IsNullOrEmpty(group.Keeper.Artist) ? "未知艺人" : group.Keeper.Artist,
                     meta, "保留曲目   " + group.Keeper.Path,
                     InitialOf(group.Keeper.Album, group.Keeper.Title),
                     "组内曲目（" + group.Tracks.Count + "）", rows))
+                {
+                    dialog.EnableDelete("删除候选曲目…",
+                        "只删除未被歌单引用的候选曲目；删除前做 SHA-256 校验");
                     dialog.ShowDialog(this);
+                    deleteRequested = dialog.DeleteRequested;
+                }
+                if (deleteRequested)
+                    await DeleteDeviceTracksAsync(new DuplicateGroup[] { group });
             }
         }
 
@@ -1340,8 +1406,12 @@ namespace GarminMusicManager.App
         private async Task DeleteSelectedPlaylistAsync()
         {
             if (_busy || _deviceBusy) return;
-            if (_deviceList == null || _deviceList.SelectedCount != 1) return;
-            PlaylistInfo playlist = _deviceList.SelectedItems[0].Tag as PlaylistInfo;
+            PlaylistInfo playlist = _devicePlaylistDetail;
+            if (playlist == null)
+            {
+                if (_deviceList == null || _deviceList.SelectedCount != 1) return;
+                playlist = _deviceList.SelectedItems[0].Tag as PlaylistInfo;
+            }
             if (playlist == null) return;
             DeviceSnapshot snapshot = _deviceSnapshot;
             if (snapshot == null || snapshot.Report == null || snapshot.Paths == null) return;
@@ -1995,7 +2065,15 @@ namespace GarminMusicManager.App
 
         private void GoBack()
         {
-            if (_watchMode) return;
+            if (_watchMode)
+            {
+                if (_devicePlaylistDetail != null)
+                {
+                    _devicePlaylistDetail = null;
+                    RenderDeviceView();
+                }
+                return;
+            }
             if (_detailType == "folder" && !IsWatchedRoot(_detailFolder))
             {
                 string parent = Path.GetDirectoryName(LibraryIndex.NormalizePath(_detailFolder));
@@ -3272,8 +3350,9 @@ namespace GarminMusicManager.App
                     _deviceDetailButton.Enabled = deviceCount == 1;
                     _deviceDetailButton.Visible = true;
                 }
-                bool selectedPlaylist = deviceCount == 1 && _deviceList != null
-                    && _deviceList.SelectedItems[0].Tag is PlaylistInfo;
+                bool selectedPlaylist = _devicePlaylistDetail != null || (deviceCount == 1
+                    && _deviceList != null
+                    && _deviceList.SelectedItems[0].Tag is PlaylistInfo);
                 if (_deletePlaylistButton != null)
                 {
                     _deletePlaylistButton.Visible = _deviceView == DeviceView.Playlists
@@ -3290,11 +3369,24 @@ namespace GarminMusicManager.App
                     _undoDeleteButton.Visible = canUndo;
                     _undoDeleteButton.Enabled = canUndo && !_busy && !_deviceBusy;
                 }
+                if (_deviceTracksDeleteButton != null)
+                {
+                    bool canDeleteTracks = _deviceSnapshot != null && deviceCount > 0
+                        && (_deviceView == DeviceView.Tracks || _deviceView == DeviceView.Orphans)
+                        && !_busy && !_deviceBusy;
+                    _deviceTracksDeleteButton.Visible = canDeleteTracks;
+                    _deviceTracksDeleteButton.Enabled = canDeleteTracks;
+                }
+                if (_syncPlaylistButton != null) _syncPlaylistButton.Visible = false;
+                if (_playlistRemoveButton != null) _playlistRemoveButton.Visible = false;
+                if (_playlistIndexButton != null) _playlistIndexButton.Visible = false;
+                if (_playlistDeleteButton != null) _playlistDeleteButton.Visible = false;
                 return;
             }
             if (_deviceDetailButton != null) _deviceDetailButton.Visible = false;
             if (_deletePlaylistButton != null) _deletePlaylistButton.Visible = false;
             if (_undoDeleteButton != null) _undoDeleteButton.Visible = false;
+            if (_deviceTracksDeleteButton != null) _deviceTracksDeleteButton.Visible = false;
             if (_syncPlaylistButton != null) _syncPlaylistButton.Visible = false;
             if (_playlistRemoveButton != null) _playlistRemoveButton.Visible = false;
             if (_playlistIndexButton != null) _playlistIndexButton.Visible = false;
@@ -3360,8 +3452,9 @@ namespace GarminMusicManager.App
                 && !playlistDetail && !playlistsRoot;
             if (_syncPlaylistButton != null)
             {
-                _syncPlaylistButton.Visible = playlistDetail;
-                _syncPlaylistButton.Enabled = playlistDetail && !_busy && !_deviceBusy;
+                bool canSync = playlistDetail || (playlistsRoot && count == 1);
+                _syncPlaylistButton.Visible = canSync;
+                _syncPlaylistButton.Enabled = canSync && !_busy && !_deviceBusy;
             }
             if (_playlistRemoveButton != null)
             {
@@ -4207,10 +4300,203 @@ namespace GarminMusicManager.App
             return "";
         }
 
+        private async Task DeleteDeviceTracksAsync(IList<DuplicateGroup> explicitGroups = null)
+        {
+            if (_busy || _deviceBusy || _deviceSnapshot == null || _deviceIndex == null) return;
+            List<TrackInfo> orphans = new List<TrackInfo>();
+            List<DuplicateGroup> groups = new List<DuplicateGroup>();
+            List<string> referenced = new List<string>();
+            if (explicitGroups != null)
+            {
+                foreach (DuplicateGroup group in explicitGroups) groups.Add(group);
+            }
+            else
+            {
+                if (_deviceList == null || _deviceList.SelectedCount == 0) return;
+                foreach (ListRow row in _deviceList.SelectedItems)
+                {
+                    TrackInfo track = row.Tag as TrackInfo;
+                    if (track != null)
+                    {
+                        if (_deviceIndex.GetReferenceCount(track.Path) == 0) orphans.Add(track);
+                        else referenced.Add(track.Title);
+                        continue;
+                    }
+                    DuplicateGroup group = row.Tag as DuplicateGroup;
+                    if (group != null) groups.Add(group);
+                }
+            }
+            if (referenced.Count > 0)
+            {
+                StringBuilder message = new StringBuilder("以下曲目仍被手表歌单引用，未删除：\n");
+                int shown = 0;
+                foreach (string title in referenced)
+                {
+                    if (shown >= 10)
+                    {
+                        message.Append("\n…");
+                        break;
+                    }
+                    message.Append("\n").Append(title);
+                    shown++;
+                }
+                message.Append("\n\n请先在手表歌单里移除对这些曲目的引用。");
+                MessageBox.Show(this, message.ToString(), "无法删除",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            int candidates = 0;
+            int referencedCandidates = 0;
+            foreach (DuplicateGroup group in groups)
+            {
+                candidates += group.Candidates.Count;
+                if (_deviceIndex == null) continue;
+                foreach (TrackInfo candidate in group.Candidates)
+                    if (_deviceIndex.GetReferenceCount(candidate.Path) > 0)
+                        referencedCandidates++;
+            }
+            if (orphans.Count == 0 && candidates == 0)
+            {
+                MessageBox.Show(this, "选中的内容没有可删除的曲目。", "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (orphans.Count == 0 && candidates == referencedCandidates)
+            {
+                MessageBox.Show(this,
+                    "重复组的候选曲目仍被歌单引用，不能删除。\n请先在相关歌单中移除这些曲目。",
+                    "无法删除", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            StringBuilder summary = new StringBuilder();
+            summary.Append("将删除手表上的 ").Append(orphans.Count + candidates)
+                .Append(" 首曲目：");
+            int listed = 0;
+            foreach (TrackInfo track in orphans)
+            {
+                if (listed >= 8)
+                {
+                    summary.Append("\n…");
+                    break;
+                }
+                summary.Append("\n").Append(track.Title);
+                listed++;
+            }
+            if (groups.Count > 0)
+                summary.Append("\n重复组候选 ").Append(candidates)
+                    .Append(" 首（SHA-256 校验一致才删）");
+            summary.Append("\n\n删除的是手表上的音频文件，不可恢复；本操作只备份歌单，不备份音频。继续？");
+            if (MessageBox.Show(this, summary.ToString(), "删除手表曲目",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (MessageBox.Show(this, "再次确认：删除后无法恢复，确定继续？", "再次确认",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+
+            if (!_deviceSnapshot.HasApproval)
+            {
+                DialogResult answer = MessageBox.Show(this,
+                    "还没有写入许可。需要创建并删除一个临时歌单来验证写入，继续？",
+                    "写入验证", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (answer != DialogResult.Yes) return;
+                if (!await VerifyWriteAsync(_deviceSnapshot)) return;
+            }
+
+            int deleted = 0;
+            int skipped = 0;
+            int unverified = 0;
+            string error = null;
+            DeviceSnapshot snapshot = _deviceSnapshot;
+            PlaylistIndex index = _deviceIndex;
+            _busy = true;
+            UpdateSelectionSummary();
+            try
+            {
+                using (BusyDialog dialog = new BusyDialog("正在删除手表曲目", "删除后无法恢复"))
+                {
+                    dialog.Shown += async delegate
+                    {
+                        dialog.Report("正在校验重复组…", 0, 0);
+                        try
+                        {
+                            await Task.Run(delegate
+                            {
+                                Preflight.RefuseIfExpressRunning();
+                                using (WpdSession session = new WpdSession())
+                                {
+                                    session.Open(snapshot.PnpId);
+                                    WriteApprovalStore.Require(snapshot.PnpId,
+                                        session.StorageObjectId);
+                                    if (groups.Count > 0)
+                                        DuplicateFinder.VerifyCandidates(groups, session);
+                                    CleanupPlan plan = new CleanupPlan();
+                                    foreach (DuplicateGroup group in groups)
+                                    {
+                                        if (!group.Verified)
+                                        {
+                                            unverified++;
+                                            continue;
+                                        }
+                                        foreach (TrackInfo candidate in group.Candidates)
+                                        {
+                                            if (index.GetReferenceCount(candidate.Path) > 0)
+                                            {
+                                                skipped++;
+                                                continue;
+                                            }
+                                            plan.DuplicateTracks.Add(candidate);
+                                        }
+                                    }
+                                    foreach (TrackInfo track in orphans) plan.Orphans.Add(track);
+                                    if (plan.DuplicateTracks.Count == 0 && plan.Orphans.Count == 0)
+                                        throw new InvalidOperationException(
+                                            "没有可删除的曲目：重复组未通过 SHA-256 校验，或候选仍被歌单引用。");
+                                    CleanupService.Execute(plan, snapshot.Paths, session);
+                                    deleted = plan.DuplicateTracks.Count + plan.Orphans.Count;
+                                }
+                            });
+                        }
+                        catch (Exception ex) { error = ex.Message; }
+                        finally { dialog.Finish(); }
+                    };
+                    dialog.ShowDialog(this);
+                }
+            }
+            finally
+            {
+                _busy = false;
+            }
+            if (!string.IsNullOrEmpty(error))
+            {
+                MessageBox.Show(this, "删除失败：" + error, "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                UpdateSelectionSummary();
+                return;
+            }
+            StringBuilder result = new StringBuilder();
+            result.Append("已删除 ").Append(deleted).Append(" 首手表曲目。");
+            if (skipped > 0) result.Append("跳过仍被引用的候选 ").Append(skipped).Append(" 首。");
+            if (unverified > 0) result.Append("未通过 SHA-256 校验的重复组 ").Append(unverified).Append(" 组未处理。");
+            MessageBox.Show(this, result.ToString(), "删除完成",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            SetStatus("已删除手表曲目 " + deleted + " 首");
+            _deviceSnapshot = null;
+            await ShowDeviceViewAsync(_deviceView);
+        }
+
         private async Task SyncPlaylistToDeviceAsync()
         {
             if (_busy || _deviceBusy) return;
-            WplPlaylist playlist = LoadPlaylist(_detailPlaylistPath);
+            WplPlaylist playlist = null;
+            if (_detailType == "playlist")
+            {
+                playlist = LoadPlaylist(_detailPlaylistPath);
+            }
+            else if (_list != null && _list.SelectedCount == 1)
+            {
+                WplPlaylist selected = _list.SelectedItems[0].Tag as WplPlaylist;
+                if (selected != null) playlist = LoadPlaylist(selected.FilePath);
+            }
             if (playlist == null)
             {
                 SetStatus("歌单文件不存在或无法读取");
@@ -4220,7 +4506,7 @@ namespace GarminMusicManager.App
             if (summary.Tracks.Count == 0)
             {
                 MessageBox.Show(this, summary.Unindexed > 0
-                    ? "歌单曲目都在磁盘上，但还没有加入本地库。先点底栏「收录到本地库」，扫描后再同步。"
+                    ? "歌单曲目都在磁盘上，但还没有加入本地库。先点底栏「全部入库」，扫描后再同步。"
                     : "歌单里的文件在本机都找不到了，无法同步。",
                     "Garmin Music", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;

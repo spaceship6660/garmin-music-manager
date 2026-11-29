@@ -203,9 +203,19 @@ namespace GarminMusicManager.App
 
         public void EnableDelete()
         {
+            EnableDelete("删除歌单…", "删除前会重新扫描；备份只包含歌单文件");
+        }
+
+        public void EnableDelete(string text, string note)
+        {
+            _deleteButton.Text = string.IsNullOrEmpty(text) ? "删除…" : text;
+            int textWidth = TextRenderer.MeasureText(_deleteButton.Text, Theme.Small).Width;
+            _deleteButton.Width = Math.Max(96, textWidth + 28);
+            _deleteButton.Location = new Point(
+                ClientSize.Width - 108 - _deleteButton.Width, ClientSize.Height - 40);
             _deleteButton.Visible = true;
             _deleteButton.BringToFront();
-            _note.Text = "删除前会重新扫描；备份只包含歌单文件";
+            if (!string.IsNullOrEmpty(note)) _note.Text = note;
         }
 
         private void UpdateRegion()
