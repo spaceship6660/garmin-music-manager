@@ -11,6 +11,7 @@ namespace GarminMusicManager.Core.Wpd
         string StorageName { get; }
         void Open(string pnpDeviceId);
         IList<WpdEntry> EnumerateAll();
+        IList<WpdEntry> EnumerateAll(Action<int> progress);
         byte[] ReadFile(string objectId);
         string ReadTextFile(string objectId);
         string WriteTextFile(string parentObjectId, string name, string text);

@@ -20,6 +20,9 @@ namespace GarminMusicManager.App
         public static readonly Color Border = Color.FromArgb(233, 233, 236);
         public static readonly Color BorderSoft = Color.FromArgb(240, 240, 242);
         public static readonly Color BorderStrong = Color.FromArgb(212, 212, 216);
+        public static readonly Color WindowBorder = Color.FromArgb(148, 148, 158);
+
+        public const int WindowCornerRadius = 10;
 
         public static readonly Color Text = Color.FromArgb(24, 24, 27);
         public static readonly Color Fg2 = Color.FromArgb(82, 82, 91);
@@ -83,11 +86,49 @@ namespace GarminMusicManager.App
             return path;
         }
 
+        public static GraphicsPath RoundBottom(Rectangle rect, int radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            if (radius <= 0 || rect.Width <= 0 || rect.Height <= 0)
+            {
+                path.AddRectangle(rect);
+                return path;
+            }
+            int d = radius * 2;
+            path.AddLine(rect.Left, rect.Top, rect.Right, rect.Top);
+            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0f, 90f);
+            path.AddArc(rect.Left, rect.Bottom - d, d, d, 90f, 90f);
+            path.CloseFigure();
+            return path;
+        }
+
         public static void FillRound(Graphics g, Rectangle rect, int radius, Color color)
         {
             using (GraphicsPath path = Round(rect, radius))
             using (SolidBrush brush = new SolidBrush(color))
                 g.FillPath(brush, path);
+        }
+
+        public static void DrawDialogFrame(Graphics g, int width, int height, int radius)
+        {
+            if (width < 4 || height < 4) return;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath outer = Round(new Rectangle(0, 0, width, height), radius))
+            using (SolidBrush border = new SolidBrush(WindowBorder))
+                g.FillPath(border, outer);
+            using (GraphicsPath inner = Round(
+                new Rectangle(2, 2, width - 4, height - 4), Math.Max(1, radius - 2)))
+            using (SolidBrush fill = new SolidBrush(Surface))
+                g.FillPath(fill, inner);
+        }
+
+        public static void ClipRoundTop(System.Windows.Forms.Control control, int radius)
+        {
+            if (control == null || control.Width <= 0 || control.Height <= 0) return;
+            System.Drawing.Region previous = control.Region;
+            using (GraphicsPath path = RoundTop(control.ClientRectangle, radius))
+                control.Region = new System.Drawing.Region(path);
+            if (previous != null) previous.Dispose();
         }
 
         public static void DrawRound(Graphics g, Rectangle rect, int radius, Color color, float width)

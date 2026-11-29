@@ -66,11 +66,13 @@ namespace GarminMusicManager.Core.Import
     {
         public string Name { get; set; }
         public List<ImportItem> Items { get; set; }
+        public List<string> ReplaceObjectIds { get; set; }
 
         public ImportPlaylistPlan()
         {
             Name = "";
             Items = new List<ImportItem>();
+            ReplaceObjectIds = new List<string>();
         }
     }
 

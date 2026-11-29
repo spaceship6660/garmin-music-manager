@@ -28,12 +28,14 @@ namespace GarminMusicManager.App
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
             KeyPreview = true;
+            Padding = new Padding(2);
 
             Panel top = new Panel();
             top.Dock = DockStyle.Top;
             top.Height = 52;
             top.BackColor = Theme.Surface;
             top.MouseDown += DragWindow;
+            top.Resize += delegate { Theme.ClipRoundTop(top, 10); };
             Controls.Add(top);
 
             Label kind = new Label();
@@ -157,9 +159,7 @@ namespace GarminMusicManager.App
             };
             Paint += delegate(object sender, PaintEventArgs e)
             {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using (Pen pen = new Pen(Theme.Border))
-                    e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+                Theme.DrawDialogFrame(e.Graphics, Width, Height, 12);
             };
         }
 

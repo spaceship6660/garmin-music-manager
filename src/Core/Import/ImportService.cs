@@ -303,13 +303,22 @@ namespace GarminMusicManager.Core.Import
             }
             if (devicePaths.Count == 0) return "";
 
-            string fileName = baseName + ".m3u8";
-            int suffix = 2;
-            while (WpdLookup.Find(session, paths.PlaylistRoot + "\\" + fileName) != null)
+            if (playlist.ReplaceObjectIds != null)
             {
-                fileName = baseName + " (" + suffix + ").m3u8";
-                suffix++;
-                if (suffix > 999) throw new InvalidOperationException("Too many playlists with that name");
+                foreach (string staleObjectId in playlist.ReplaceObjectIds)
+                    if (!string.IsNullOrEmpty(staleObjectId)) session.DeleteObject(staleObjectId);
+            }
+            string fileName = baseName + ".m3u8";
+            if (playlist.ReplaceObjectIds == null || playlist.ReplaceObjectIds.Count == 0)
+            {
+                int suffix = 2;
+                while (WpdLookup.Find(session, paths.PlaylistRoot + "\\" + fileName) != null)
+                {
+                    fileName = baseName + " (" + suffix + ").m3u8";
+                    suffix++;
+                    if (suffix > 999)
+                        throw new InvalidOperationException("Too many playlists with that name");
+                }
             }
             StringBuilder text = new StringBuilder();
             foreach (string path in devicePaths)

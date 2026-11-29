@@ -16,6 +16,8 @@ namespace GarminMusicManager.App
         private bool _finish;
         private bool _cancelRequested;
         private readonly bool _allowCancel;
+        private readonly Timer _tick;
+        private UiButton _cancelButton;
         private int _lastTotal = -1;
 
         [DllImport("user32.dll")]
@@ -38,12 +40,14 @@ namespace GarminMusicManager.App
             ShowInTaskbar = false;
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
+            Padding = new Padding(2);
 
             Panel top = new Panel();
             top.Dock = DockStyle.Top;
             top.Height = 52;
             top.BackColor = Theme.Surface;
             top.MouseDown += DragWindow;
+            top.Resize += delegate { Theme.ClipRoundTop(top, 10); };
             Controls.Add(top);
 
             Label kind = new Label();
@@ -91,7 +95,9 @@ namespace GarminMusicManager.App
             Controls.Add(_bar);
 
             Label footer = new Label();
-            footer.Text = "完成前此窗口不会关闭；请勿拔出手表。";
+            footer.Text = allowCancel
+                ? "可随时取消本次读取；请勿拔出手表。"
+                : "完成前此窗口不会关闭；请勿拔出手表。";
             footer.Font = Theme.Micro;
             footer.ForeColor = Theme.Fg4;
             footer.AutoSize = false;
@@ -102,29 +108,34 @@ namespace GarminMusicManager.App
 
             if (allowCancel)
             {
-                UiButton cancel = new UiButton();
-                cancel.Text = "取消";
-                cancel.Ghost = true;
-                cancel.Width = 72;
-                cancel.Height = 30;
-                cancel.Font = Theme.Small;
-                cancel.ForeColor = Theme.Fg2;
-                cancel.HoverColor = Theme.Selection;
-                cancel.Location = new Point(420, 244);
-                cancel.Click += delegate
-                {
-                    _cancelRequested = true;
-                    cancel.Enabled = false;
-                    cancel.Text = "正在取消…";
-                };
-                Controls.Add(cancel);
+                _cancelButton = new UiButton();
+                _cancelButton.Text = "取消";
+                _cancelButton.Ghost = true;
+                _cancelButton.Width = 72;
+                _cancelButton.Height = 30;
+                _cancelButton.Font = Theme.Small;
+                _cancelButton.ForeColor = Theme.Fg2;
+                _cancelButton.HoverColor = Theme.Selection;
+                _cancelButton.Location = new Point(420, 244);
+                _cancelButton.Click += delegate { RequestCancel(); };
+                Controls.Add(_cancelButton);
             }
+
+            _tick = new Timer();
+            _tick.Interval = 1000;
+            _tick.Tick += delegate
+            {
+                if (_finish || _lastTotal > 0) return;
+                double elapsed = (DateTime.Now - _started).TotalSeconds;
+                string suffix = _allowCancel && elapsed >= 60
+                    ? " · 设备响应较慢，可取消"
+                    : " · 预计剩余 计算中…";
+                _detail.Text = "已用 " + FormatSeconds(elapsed) + suffix;
+            };
 
             Paint += delegate(object sender, PaintEventArgs e)
             {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using (Pen pen = new Pen(Theme.Border))
-                    e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+                Theme.DrawDialogFrame(e.Graphics, Width, Height, 12);
             };
             Load += delegate
             {
@@ -133,8 +144,10 @@ namespace GarminMusicManager.App
                     using (GraphicsPath path = Theme.Round(ClientRectangle, 12))
                         Region = new Region(path);
                 }
+                _tick.Start();
                 Focus();
             };
+            FormClosed += delegate { _tick.Stop(); };
             Resize += delegate
             {
                 if (Width > 0 && Height > 0)
@@ -149,8 +162,27 @@ namespace GarminMusicManager.App
             };
             KeyDown += delegate(object sender, KeyEventArgs e)
             {
-                if (e.KeyCode == Keys.Escape) e.SuppressKeyPress = true;
+                if (e.KeyCode != Keys.Escape) return;
+                e.SuppressKeyPress = true;
+                if (_allowCancel) RequestCancel();
             };
+        }
+
+        private void RequestCancel()
+        {
+            if (_cancelRequested) return;
+            _cancelRequested = true;
+            if (_cancelButton != null)
+            {
+                _cancelButton.Enabled = false;
+                _cancelButton.Text = "正在取消…";
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _tick != null) _tick.Dispose();
+            base.Dispose(disposing);
         }
 
         public bool CancelRequested
@@ -207,6 +239,7 @@ namespace GarminMusicManager.App
                 return;
             }
             _finish = true;
+            _tick.Stop();
             _bar.Indeterminate = false;
             _bar.Value = _bar.Maximum;
             Close();

@@ -10,7 +10,14 @@ namespace GarminMusicManager.Core.Scan
     {
         public static ScanReport Scan(IWpdSession session, GarminPaths paths)
         {
-            IList<WpdEntry> all = session.EnumerateAll();
+            return Scan(session, paths, null);
+        }
+
+        public static ScanReport Scan(IWpdSession session, GarminPaths paths, Action<int> onObject)
+        {
+            IList<WpdEntry> all = onObject == null
+                ? session.EnumerateAll()
+                : session.EnumerateAll(onObject);
             Dictionary<string, TrackInfo> tracksByPath =
                 new Dictionary<string, TrackInfo>(StringComparer.OrdinalIgnoreCase);
             List<PlaylistInfo> playlists = new List<PlaylistInfo>();

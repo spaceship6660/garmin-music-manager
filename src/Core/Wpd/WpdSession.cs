@@ -89,13 +89,18 @@ namespace GarminMusicManager.Core.Wpd
 
         public IList<WpdEntry> EnumerateAll()
         {
+            return EnumerateAll(null);
+        }
+
+        public IList<WpdEntry> EnumerateAll(Action<int> progress)
+        {
             return WpdRetry.RetryRead<IList<WpdEntry>>(delegate
             {
-                return EnumerateAllCore();
+                return EnumerateAllCore(progress);
             }, 3);
         }
 
-        private IList<WpdEntry> EnumerateAllCore()
+        private IList<WpdEntry> EnumerateAllCore(Action<int> progress)
         {
             List<WpdEntry> all = new List<WpdEntry>();
             WpdEntry root = ReadEntry(StorageObjectId, new WpdEntry());
@@ -104,6 +109,7 @@ namespace GarminMusicManager.Core.Wpd
             all.Add(root);
             Queue<WpdEntry> queue = new Queue<WpdEntry>();
             queue.Enqueue(root);
+            int reported = 0;
             while (queue.Count > 0)
             {
                 WpdEntry parent = queue.Dequeue();
@@ -111,9 +117,15 @@ namespace GarminMusicManager.Core.Wpd
                 {
                     WpdEntry child = ReadEntry(childId, parent);
                     all.Add(child);
+                    if (progress != null && all.Count - reported >= 32)
+                    {
+                        reported = all.Count;
+                        progress(all.Count);
+                    }
                     if (child.IsFolder) queue.Enqueue(child);
                 }
             }
+            if (progress != null) progress(all.Count);
             return all;
         }
 

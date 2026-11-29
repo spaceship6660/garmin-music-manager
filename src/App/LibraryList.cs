@@ -565,10 +565,24 @@ namespace GarminMusicManager.App
             bool onCheck = e.X >= CheckLeft - 2 && e.X <= CheckLeft + 20;
             if (onCheck)
             {
-                if (_selected.Contains(index)) _selected.Remove(index);
-                else _selected.Add(index);
-                _anchor = index;
-                _focus = index;
+                if (shift)
+                {
+                    int from = _anchor >= 0 ? _anchor : index;
+                    if (!control) _selected.Clear();
+                    int low = Math.Min(from, index);
+                    int high = Math.Max(from, index);
+                    for (int i = low; i <= high; i++)
+                        if (!_rows[i].IsGroupHeader) _selected.Add(i);
+                    _focus = index;
+                    if (_anchor < 0) _anchor = index;
+                }
+                else
+                {
+                    if (_selected.Contains(index)) _selected.Remove(index);
+                    else _selected.Add(index);
+                    _anchor = index;
+                    _focus = index;
+                }
                 _pendingActivate = false;
                 Invalidate();
                 RaiseSelectionChanged();

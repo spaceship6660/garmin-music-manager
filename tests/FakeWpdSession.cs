@@ -28,6 +28,13 @@ namespace GarminMusicManager.Tests
 
         public IList<WpdEntry> EnumerateAll() { EnumerateCalls++; return _entries; }
 
+        public IList<WpdEntry> EnumerateAll(Action<int> progress)
+        {
+            EnumerateCalls++;
+            if (progress != null) progress(_entries.Count);
+            return _entries;
+        }
+
         public void AddEntry(WpdEntry e)
         {
             if (string.IsNullOrEmpty(e.OriginalFileName)) e.OriginalFileName = e.Name;

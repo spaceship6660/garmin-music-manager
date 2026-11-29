@@ -39,6 +39,8 @@ namespace GarminMusicManager.App
         private bool _watchMode;
         private DeviceSnapshot _deviceSnapshot;
         private bool _deviceBusy;
+        private Task _staleDeviceScan;
+        private const int DeviceScanTimeoutSeconds = 180;
         private PlaylistIndex _deviceIndex;
         private string _detailType;
         private string _detailName;
@@ -50,6 +52,7 @@ namespace GarminMusicManager.App
         private bool _busy;
 
         private Panel _topBar;
+        private Panel _bodyPanel;
         private Label _title;
         private Label _subtitle;
         private TextBox _searchBox;
@@ -67,6 +70,7 @@ namespace GarminMusicManager.App
         private UiButton _folderRemoveButton;
         private UiButton _clearSelectionButton;
         private Label _selectionLabel;
+        private StorageBar _deviceStorageBar;
         private Label _statusLabel;
         private Label _summaryLabel;
         private Label _countLabel;
@@ -80,6 +84,18 @@ namespace GarminMusicManager.App
         private NavButton _watchOrphans;
         private UiButton _watchScanButton;
         private Label _watchStatusLabel;
+        private UiButton _newPlaylistButton;
+        private UiButton _syncPlaylistButton;
+        private UiButton _playlistRemoveButton;
+        private UiButton _playlistIndexButton;
+        private UiButton _playlistDeleteButton;
+        private LocalPlaylistSummary _playlistSummary;
+        private string _detailPlaylistPath = "";
+        private List<WplPlaylist> _wmpPlaylists = new List<WplPlaylist>();
+        private Dictionary<string, string> _fallbackNames;
+        private DateTime _fallbackNamesAt = DateTime.MinValue;
+        private FileSystemWatcher _playlistWatcher;
+        private System.Threading.Timer _playlistDebounce;
         private readonly List<FileSystemWatcher> _watchers = new List<FileSystemWatcher>();
         private System.Threading.Timer _watchDebounce;
         private System.Windows.Forms.Timer _periodicScan;
@@ -130,6 +146,7 @@ namespace GarminMusicManager.App
             MinimumSize = new Size(1100, 700);
             BackColor = Theme.Canvas;
             ForeColor = Theme.Text;
+            Padding = new Padding(2);
             Font = Theme.Body;
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
@@ -140,6 +157,8 @@ namespace GarminMusicManager.App
             _store = new LibraryStore();
             _index = _store.Load();
             _artCache = new AlbumArtCache();
+            ReloadWmpPlaylists();
+            StartPlaylistWatching();
 
             BuildUi();
             UpdateWindowRegion();
@@ -167,6 +186,17 @@ namespace GarminMusicManager.App
             FormClosed += delegate
             {
                 StopWatching();
+                if (_playlistWatcher != null)
+                {
+                    _playlistWatcher.EnableRaisingEvents = false;
+                    _playlistWatcher.Dispose();
+                    _playlistWatcher = null;
+                }
+                if (_playlistDebounce != null)
+                {
+                    _playlistDebounce.Dispose();
+                    _playlistDebounce = null;
+                }
                 if (_watchDebounce != null) { _watchDebounce.Dispose(); _watchDebounce = null; }
                 if (_periodicScan != null) { _periodicScan.Stop(); _periodicScan.Dispose(); _periodicScan = null; }
             };
@@ -186,6 +216,7 @@ namespace GarminMusicManager.App
         {
             _topBar = BuildTopBar();
             Panel body = new Panel();
+            _bodyPanel = body;
             body.Dock = DockStyle.Fill;
             body.BackColor = Theme.Canvas;
 
@@ -252,20 +283,21 @@ namespace GarminMusicManager.App
 
             FlowLayoutPanel actions = new FlowLayoutPanel();
             actions.Dock = DockStyle.Right;
-            actions.Width = 118;
+            actions.Width = 158;
             actions.FlowDirection = FlowDirection.RightToLeft;
             actions.WrapContents = false;
             actions.BackColor = Theme.Surface;
-            actions.Padding = new Padding(0, 12, 12, 0);
+            actions.Padding = new Padding(0, 11, 8, 0);
             bar.Controls.Add(actions);
 
-            UiButton close = MakeWindowButton("×", Theme.Danger);
+            WindowButton close = MakeWindowButton(WindowButton.GlyphKind.Close);
+            close.DangerHover = true;
             close.Click += delegate { Close(); };
             actions.Controls.Add(close);
-            UiButton maximize = MakeWindowButton("□", Theme.Fg3);
+            WindowButton maximize = MakeWindowButton(WindowButton.GlyphKind.Maximize);
             maximize.Click += delegate { ToggleMaximize(); };
             actions.Controls.Add(maximize);
-            UiButton minimize = MakeWindowButton("–", Theme.Fg3);
+            WindowButton minimize = MakeWindowButton(WindowButton.GlyphKind.Minimize);
             minimize.Click += delegate { WindowState = FormWindowState.Minimized; };
             actions.Controls.Add(minimize);
 
@@ -277,17 +309,12 @@ namespace GarminMusicManager.App
             return bar;
         }
 
-        private static UiButton MakeWindowButton(string text, Color hoverForeground)
+        private static WindowButton MakeWindowButton(WindowButton.GlyphKind glyph)
         {
-            UiButton button = new UiButton();
-            button.Text = text;
-            button.Ghost = true;
-            button.Width = 30;
-            button.Height = 28;
-            button.Font = Theme.Small;
-            button.ForeColor = Theme.Fg3;
-            button.HoverColor = Theme.Selection;
-            button.Margin = new Padding(3, 0, 0, 0);
+            WindowButton button = new WindowButton();
+            button.Glyph = glyph;
+            button.Size = new Size(46, 34);
+            button.Margin = new Padding(2, 0, 2, 0);
             return button;
         }
 
@@ -553,7 +580,7 @@ namespace GarminMusicManager.App
             _searchPanel = new Panel();
             _searchPanel.Width = 320;
             _searchPanel.Height = 36;
-            _searchPanel.BackColor = Theme.Surface;
+            _searchPanel.BackColor = Theme.Canvas;
             _searchPanel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _searchPanel.Location = new Point(Math.Max(0, _headerPanel.Width - 320), 4);
             _searchPanel.Paint += delegate(object sender, PaintEventArgs e)
@@ -651,6 +678,19 @@ namespace GarminMusicManager.App
             _importPlaylistButton.Click += delegate { ImportPlaylistFile(); };
             toolbar.Controls.Add(_importPlaylistButton);
 
+            _newPlaylistButton = new UiButton();
+            _newPlaylistButton.Text = "新建歌单…";
+            _newPlaylistButton.Ghost = true;
+            _newPlaylistButton.Width = 96;
+            _newPlaylistButton.Height = 24;
+            _newPlaylistButton.Font = Theme.Small;
+            _newPlaylistButton.ForeColor = Theme.Fg2;
+            _newPlaylistButton.HoverColor = Theme.Selection;
+            _newPlaylistButton.Visible = false;
+            _newPlaylistButton.Location = new Point(694, 1);
+            _newPlaylistButton.Click += delegate { CreatePlaylistFlow(); };
+            toolbar.Controls.Add(_newPlaylistButton);
+
             _countLabel = new Label();
             _countLabel.Text = "";
             _countLabel.ForeColor = Theme.Fg3;
@@ -735,6 +775,7 @@ namespace GarminMusicManager.App
         {
             Panel footer = new Panel();
             footer.Dock = DockStyle.Fill;
+            footer.Margin = new Padding(0);
             footer.BackColor = Theme.Surface;
             footer.Paint += delegate(object sender, PaintEventArgs e)
             {
@@ -752,13 +793,23 @@ namespace GarminMusicManager.App
             _selectionLabel.Size = new Size(220, 20);
             footer.Controls.Add(_selectionLabel);
 
+            _deviceStorageBar = new StorageBar();
+            _deviceStorageBar.Dock = DockStyle.Right;
+            _deviceStorageBar.Width = 330;
+            _deviceStorageBar.SetMessage("等待手表");
+            footer.Controls.Add(_deviceStorageBar);
+            footer.Resize += delegate
+            {
+                _deviceStorageBar.Visible = footer.Width >= 1020;
+            };
+
             FlowLayoutPanel actions = new FlowLayoutPanel();
             actions.Dock = DockStyle.Right;
-            actions.Width = 520;
+            actions.Width = 440;
             actions.FlowDirection = FlowDirection.RightToLeft;
             actions.WrapContents = false;
             actions.BackColor = Theme.Surface;
-            actions.Padding = new Padding(0, 7, 12, 0);
+            actions.Padding = new Padding(0, 4, 12, 0);
             footer.Controls.Add(actions);
 
             _importButton = new UiButton();
@@ -778,6 +829,7 @@ namespace GarminMusicManager.App
             _addPlaylistButton.Enabled = false;
             _addPlaylistButton.ForeColor = Theme.Fg3;
             _addPlaylistButton.HoverColor = Theme.Selection;
+            _addPlaylistButton.Click += delegate { AddSelectionToPlaylist(); };
             actions.Controls.Add(_addPlaylistButton);
 
             _deleteLocalButton = new UiButton();
@@ -844,6 +896,48 @@ namespace GarminMusicManager.App
             _folderRemoveButton.Click += delegate { RemoveCurrentFolder(); };
             actions.Controls.Add(_folderRemoveButton);
 
+            _playlistDeleteButton = new UiButton();
+            _playlistDeleteButton.Text = "删除歌单…";
+            _playlistDeleteButton.Ghost = true;
+            _playlistDeleteButton.Width = 100;
+            _playlistDeleteButton.Height = 32;
+            _playlistDeleteButton.Visible = false;
+            _playlistDeleteButton.ForeColor = Theme.Danger;
+            _playlistDeleteButton.HoverColor = Theme.AccentSoft;
+            _playlistDeleteButton.Click += delegate { DeleteSelectedLocalPlaylist(); };
+            actions.Controls.Add(_playlistDeleteButton);
+
+            _syncPlaylistButton = new UiButton();
+            _syncPlaylistButton.Text = "同步到手表";
+            _syncPlaylistButton.Primary = true;
+            _syncPlaylistButton.Width = 110;
+            _syncPlaylistButton.Height = 32;
+            _syncPlaylistButton.Visible = false;
+            _syncPlaylistButton.Click += async delegate { await SyncPlaylistToDeviceAsync(); };
+            actions.Controls.Add(_syncPlaylistButton);
+
+            _playlistIndexButton = new UiButton();
+            _playlistIndexButton.Text = "全部入库";
+            _playlistIndexButton.Ghost = true;
+            _playlistIndexButton.Width = 92;
+            _playlistIndexButton.Height = 32;
+            _playlistIndexButton.Visible = false;
+            _playlistIndexButton.ForeColor = Theme.Fg2;
+            _playlistIndexButton.HoverColor = Theme.Selection;
+            _playlistIndexButton.Click += async delegate { await IndexPlaylistFoldersAsync(); };
+            actions.Controls.Add(_playlistIndexButton);
+
+            _playlistRemoveButton = new UiButton();
+            _playlistRemoveButton.Text = "从歌单移除";
+            _playlistRemoveButton.Ghost = true;
+            _playlistRemoveButton.Width = 104;
+            _playlistRemoveButton.Height = 32;
+            _playlistRemoveButton.Visible = false;
+            _playlistRemoveButton.ForeColor = Theme.Danger;
+            _playlistRemoveButton.HoverColor = Theme.AccentSoft;
+            _playlistRemoveButton.Click += delegate { RemoveSelectedFromPlaylist(); };
+            actions.Controls.Add(_playlistRemoveButton);
+
             _clearSelectionButton = new UiButton();
             _clearSelectionButton.Text = "取消选择";
             _clearSelectionButton.Ghost = true;
@@ -876,6 +970,7 @@ namespace GarminMusicManager.App
             _detailName = "";
             _detailArtist = "";
             _detailFolder = "";
+            _detailPlaylistPath = "";
             _search = "";
             if (_searchBox != null) _searchBox.Text = "";
             _filter = "all";
@@ -889,6 +984,7 @@ namespace GarminMusicManager.App
             if (_deviceDetailButton != null) _deviceDetailButton.Visible = false;
             SetWatchNavSelected(null);
             SetNavSelected(view);
+            if (view == LocalView.Playlists) ReloadWmpPlaylists();
             BuildChips();
             RenderList();
         }
@@ -944,11 +1040,16 @@ namespace GarminMusicManager.App
                         _watchStatusLabel.Text = (string.IsNullOrEmpty(snapshot.Name)
                             ? "手表" : snapshot.Name) + " · 已连接";
                         _watchStatusLabel.ForeColor = Theme.Green;
+                        if (_deviceStorageBar != null)
+                            _deviceStorageBar.SetData(snapshot.Capacity, snapshot.FreeSpace,
+                                snapshot.Report.TotalTrackBytes);
                     }
                     else
                     {
                         _watchStatusLabel.Text = "手表未连接";
                         _watchStatusLabel.ForeColor = Theme.Fg4;
+                        if (_deviceStorageBar != null)
+                            _deviceStorageBar.SetMessage("手表未连接");
                     }
                 }
                 finally { _deviceBusy = false; }
@@ -1936,6 +2037,13 @@ namespace GarminMusicManager.App
                 OpenDetail("folder", folder.Root, null, folder.Root);
                 return;
             }
+            WplPlaylist playlist = row.Tag as WplPlaylist;
+            if (playlist != null)
+            {
+                _detailPlaylistPath = playlist.FilePath;
+                OpenDetail("playlist", playlist.Name, null, null);
+                return;
+            }
             LocalTrack track = row.Tag as LocalTrack;
             if (track != null) RevealInExplorer(track.Path);
         }
@@ -1962,7 +2070,11 @@ namespace GarminMusicManager.App
             if (_importPlaylistButton != null)
                 _importPlaylistButton.Visible = string.IsNullOrEmpty(_detailType)
                     && _view == LocalView.Playlists;
+            if (_newPlaylistButton != null)
+                _newPlaylistButton.Visible = string.IsNullOrEmpty(_detailType)
+                    && _view == LocalView.Playlists;
             _groupBox.Visible = _detailType == null && _view == LocalView.Songs;
+            if (_chips != null) _chips.Visible = _view != LocalView.Playlists;
             _list.ActivateOnClick = false;
             int titleLeft = _backButton.Visible ? 34 : 0;
             _title.Location = new Point(titleLeft, 0);
@@ -1972,7 +2084,8 @@ namespace GarminMusicManager.App
 
             if (!string.IsNullOrEmpty(_detailType))
             {
-                RenderDetail();
+                if (_detailType == "playlist") RenderPlaylistDetail();
+                else RenderDetail();
                 return;
             }
 
@@ -2003,7 +2116,7 @@ namespace GarminMusicManager.App
             }
             else
             {
-                RenderPlaylistsPlaceholder();
+                RenderPlaylists();
             }
             UpdateSelectionSummary();
         }
@@ -2072,7 +2185,7 @@ namespace GarminMusicManager.App
             }
             else
             {
-                tracks.Sort(CompareTracks);
+                if (_view != LocalView.Recent) tracks.Sort(CompareTracks);
                 foreach (LocalTrack track in tracks) rows.Add(BuildTrackRow(track));
             }
             _list.EmptyTitle = _index.Folders.Count == 0 ? "还没有音乐文件夹" : "没有匹配的歌曲";
@@ -2245,14 +2358,606 @@ namespace GarminMusicManager.App
             _subtitle.Text = "只索引，不改动原文件";
         }
 
-        private void RenderPlaylistsPlaceholder()
+        private void ReloadWmpPlaylists()
+        {
+            List<WplPlaylist> list = new List<WplPlaylist>();
+            string folder = WplCodec.PlaylistsFolder();
+            if (!string.IsNullOrEmpty(folder) && Directory.Exists(folder))
+            {
+                foreach (string file in Directory.GetFiles(folder, "*.wpl"))
+                {
+                    try { list.Add(WplCodec.Read(file)); }
+                    catch { }
+                }
+            }
+            list.Sort(delegate(WplPlaylist a, WplPlaylist b)
+            {
+                return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase);
+            });
+            _wmpPlaylists = list;
+        }
+
+        private void StartPlaylistWatching()
+        {
+            string folder = WplCodec.PlaylistsFolder();
+            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return;
+            _playlistDebounce = new System.Threading.Timer(delegate
+            {
+                try
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        ReloadWmpPlaylists();
+                        if (!_watchMode && _view == LocalView.Playlists) RenderList();
+                    }));
+                }
+                catch (Exception) { }
+            }, null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+            _playlistWatcher = new FileSystemWatcher(folder, "*.wpl");
+            _playlistWatcher.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite
+                | NotifyFilters.Size;
+            FileSystemEventHandler changed = delegate { SchedulePlaylistReload(); };
+            _playlistWatcher.Created += changed;
+            _playlistWatcher.Changed += changed;
+            _playlistWatcher.Deleted += changed;
+            _playlistWatcher.Renamed += delegate { SchedulePlaylistReload(); };
+            _playlistWatcher.EnableRaisingEvents = true;
+        }
+
+        private void SchedulePlaylistReload()
+        {
+            if (_playlistDebounce != null)
+                _playlistDebounce.Change(400, System.Threading.Timeout.Infinite);
+        }
+
+        private Dictionary<string, LocalTrack> TrackLookup()
+        {
+            Dictionary<string, LocalTrack> map =
+                new Dictionary<string, LocalTrack>(StringComparer.OrdinalIgnoreCase);
+            foreach (LocalTrack track in _index.Tracks)
+                map[LibraryIndex.NormalizePath(track.Path)] = track;
+            return map;
+        }
+
+        private sealed class LocalPlaylistSummary
+        {
+            public WplPlaylist Playlist;
+            public List<LocalTrack> Tracks = new List<LocalTrack>();
+            public List<string> UnindexedFolders = new List<string>();
+            public int Entries;
+            public int Unindexed;
+            public int Missing;
+            public long DurationTicks;
+            public string StatusText = "";
+            public Color StatusColor;
+        }
+
+        private LocalPlaylistSummary ResolvePlaylist(WplPlaylist playlist,
+            Dictionary<string, LocalTrack> byPath)
+        {
+            LocalPlaylistSummary summary = new LocalPlaylistSummary();
+            summary.Playlist = playlist;
+            summary.Entries = playlist.Entries.Count;
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (WplEntry entry in playlist.Entries)
+            {
+                LocalTrack track;
+                byPath.TryGetValue(LibraryIndex.NormalizePath(entry.Path), out track);
+                if (track == null)
+                {
+                    bool exists = false;
+                    try { exists = !string.IsNullOrEmpty(entry.Path) && File.Exists(entry.Path); }
+                    catch { }
+                    if (!exists)
+                    {
+                        string moved = FindMovedFile(entry.Path);
+                        if (moved != null)
+                        {
+                            entry.Path = moved;
+                            LocalTrack movedTrack;
+                            if (byPath.TryGetValue(LibraryIndex.NormalizePath(moved),
+                                out movedTrack))
+                            {
+                                if (seen.Add(movedTrack.TrackId))
+                                {
+                                    summary.Tracks.Add(movedTrack);
+                                    summary.DurationTicks += movedTrack.DurationTicks;
+                                }
+                                continue;
+                            }
+                            exists = true;
+                        }
+                    }
+                    if (!exists)
+                    {
+                        summary.Missing++;
+                        continue;
+                    }
+                    summary.Unindexed++;
+                    string folder = Path.GetDirectoryName(entry.Path);
+                    if (!string.IsNullOrEmpty(folder) && folders.Add(folder))
+                        summary.UnindexedFolders.Add(folder);
+                    continue;
+                }
+                if (seen.Add(track.TrackId))
+                {
+                    summary.Tracks.Add(track);
+                    summary.DurationTicks += track.DurationTicks;
+                }
+            }
+            if (summary.Entries == 0)
+            {
+                summary.StatusText = "空歌单";
+                summary.StatusColor = Theme.Fg4;
+            }
+            else if (summary.Missing > 0)
+            {
+                summary.StatusText = "缺 " + summary.Missing + " 首";
+                summary.StatusColor = Theme.Danger;
+            }
+            else if (summary.Unindexed > 0)
+            {
+                summary.StatusText = "未入库 " + summary.Unindexed + " 首";
+                summary.StatusColor = Theme.Amber;
+            }
+            else
+            {
+                summary.StatusText = "就绪";
+                summary.StatusColor = Theme.Green;
+            }
+            return summary;
+        }
+
+        private void RenderPlaylists()
         {
             _list.SetColumns(PlaylistColumns());
-            _list.EmptyTitle = "本地歌单";
-            _list.EmptySubtitle = "用上方「导入 M3U/M3U8…」把手里的歌单导入手表；本地歌单编辑待后续";
-            _list.SetRows(new List<LibraryListRow>());
-            _countLabel.Text = "0 个歌单";
-            _subtitle.Text = "本地歌单";
+            Dictionary<string, LocalTrack> byPath = TrackLookup();
+            List<LibraryListRow> rows = new List<LibraryListRow>();
+            int shown = 0;
+            foreach (WplPlaylist playlist in _wmpPlaylists)
+            {
+                if (!MatchesSearch(playlist.Name)) continue;
+                LocalPlaylistSummary summary = ResolvePlaylist(playlist, byPath);
+                LibraryListRow row = new LibraryListRow();
+                row.Tag = playlist;
+                row.Title = playlist.Name;
+                row.Subtitle = playlist.FilePath;
+                LocalTrack cover = null;
+                foreach (LocalTrack track in summary.Tracks)
+                    if (!string.IsNullOrEmpty(track.ArtKey))
+                    {
+                        cover = track;
+                        break;
+                    }
+                if (cover != null) row.ArtKey = cover.ArtKey;
+                row.Initial = InitialOf(playlist.Name, playlist.Name);
+                row.CoverColor = ColorFor(playlist.Name);
+                row.Status = summary.StatusText;
+                row.StatusColor = summary.StatusColor;
+                row.Cells = new string[]
+                {
+                    playlist.Name,
+                    summary.Entries + " 首",
+                    Theme.FormatDuration(summary.DurationTicks),
+                    summary.StatusText
+                };
+                rows.Add(row);
+                shown++;
+            }
+            _list.EmptyTitle = "还没有 Windows Media Player 歌单";
+            _list.EmptySubtitle = "在 WMP 里创建歌单，或点「新建歌单…」";
+            _list.SetRows(rows);
+            _countLabel.Text = shown + " 个歌单";
+            _subtitle.Text = "Windows Media Player 歌单 · 未入库＝文件在但文件夹未加入本地库";
+        }
+
+        private WplPlaylist LoadPlaylist(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+            try { return WplCodec.Read(path); }
+            catch { return null; }
+        }
+
+        private string FindMovedFile(string missingPath)
+        {
+            if (string.IsNullOrEmpty(missingPath)) return null;
+            string name;
+            try { name = Path.GetFileName(missingPath); }
+            catch { return null; }
+            if (string.IsNullOrEmpty(name)) return null;
+            string found;
+            if (FileNameFallback().TryGetValue(name, out found) && File.Exists(found))
+                return found;
+            return null;
+        }
+
+        private Dictionary<string, string> FileNameFallback()
+        {
+            if (_fallbackNames != null
+                && (DateTime.UtcNow - _fallbackNamesAt).TotalSeconds < 60)
+                return _fallbackNames;
+            Dictionary<string, string> map =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (LocalTrack track in _index.Tracks)
+            {
+                string name = Path.GetFileName(track.Path);
+                if (!string.IsNullOrEmpty(name) && !map.ContainsKey(name))
+                    map[name] = track.Path;
+            }
+            HashSet<string> visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (LibraryFolder folder in _index.Folders)
+            {
+                CollectFileNames(map, visited, folder.Root);
+                string parent = null;
+                try { parent = Path.GetDirectoryName(folder.Root.TrimEnd('\\', '/')); }
+                catch { }
+                if (!string.IsNullOrEmpty(parent) && !IsDriveRoot(parent))
+                    CollectFileNames(map, visited, parent);
+            }
+            _fallbackNames = map;
+            _fallbackNamesAt = DateTime.UtcNow;
+            return map;
+        }
+
+        private static void CollectFileNames(Dictionary<string, string> map,
+            HashSet<string> visited, string root)
+        {
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return;
+            string key;
+            try { key = Path.GetFullPath(root).TrimEnd('\\', '/'); }
+            catch { return; }
+            if (!visited.Add(key)) return;
+            Stopwatch watch = Stopwatch.StartNew();
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(root, "*",
+                    SearchOption.AllDirectories))
+                {
+                    string name = Path.GetFileName(file);
+                    if (!string.IsNullOrEmpty(name) && !map.ContainsKey(name))
+                        map[name] = file;
+                    if (map.Count > 50000 || watch.ElapsedMilliseconds > 2000) break;
+                }
+            }
+            catch (Exception) { }
+        }
+
+        private static bool IsDriveRoot(string path)
+        {
+            try
+            {
+                return string.Equals(Path.GetFullPath(path).TrimEnd('\\', '/') + "\\",
+                    Path.GetPathRoot(path), StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        private void RenderPlaylistDetail()
+        {
+            WplPlaylist playlist = LoadPlaylist(_detailPlaylistPath);
+            if (playlist == null)
+            {
+                _playlistSummary = null;
+                SetStatus("歌单文件不存在或无法读取");
+                GoBack();
+                return;
+            }
+            LocalPlaylistSummary summary = ResolvePlaylist(playlist, TrackLookup());
+            _playlistSummary = summary;
+            Dictionary<string, LocalTrack> byPath = TrackLookup();
+            List<LibraryListRow> rows = new List<LibraryListRow>();
+            foreach (WplEntry entry in playlist.Entries)
+            {
+                LocalTrack track;
+                byPath.TryGetValue(LibraryIndex.NormalizePath(entry.Path), out track);
+                if (track != null)
+                {
+                    if (MatchesTrack(track)) rows.Add(BuildTrackRow(track));
+                    continue;
+                }
+                string title = "";
+                string extension = "";
+                long size = 0;
+                bool exists = false;
+                try
+                {
+                    title = Path.GetFileNameWithoutExtension(entry.Path);
+                    extension = Path.GetExtension(entry.Path);
+                    FileInfo info = new FileInfo(entry.Path);
+                    exists = info.Exists;
+                    if (exists) size = info.Length;
+                }
+                catch { }
+                if (!MatchesSearch(entry.Path) && !MatchesSearch(title)) continue;
+                LibraryListRow row = new LibraryListRow();
+                row.Tag = entry;
+                row.Title = string.IsNullOrEmpty(title) ? entry.Source : title;
+                row.Subtitle = entry.Path;
+                row.Initial = InitialOf(row.Title, row.Title);
+                row.CoverColor = ColorFor(row.Title);
+                row.Status = exists ? "未入库" : "缺";
+                row.StatusColor = exists ? Theme.Amber : Theme.Danger;
+                row.Cells = new string[]
+                {
+                    row.Title,
+                    "—",
+                    "—",
+                    "--:--",
+                    string.IsNullOrEmpty(extension)
+                        ? "—" : extension.TrimStart('.').ToUpperInvariant(),
+                    exists ? Theme.FormatBytes(size) : "—",
+                    row.Status
+                };
+                rows.Add(row);
+            }
+            _list.SetColumns(TrackColumns());
+            _list.EmptyTitle = "歌单里还没有本地库曲目";
+            _list.EmptySubtitle = summary.Unindexed > 0
+                ? "文件存在但未加入本地库，可用底栏「收录到本地库」"
+                : "在歌曲视图选中曲目，用「添加到歌单」加入";
+            _list.SetRows(rows);
+            _title.Text = "歌单 · " + playlist.Name;
+            _subtitle.Text = playlist.FilePath;
+            string counts = rows.Count + " 首";
+            if (summary.Unindexed > 0) counts += " · 未入库 " + summary.Unindexed + " 首";
+            if (summary.Missing > 0) counts += " · 缺 " + summary.Missing + " 首";
+            _countLabel.Text = counts;
+        }
+
+        private async Task IndexPlaylistFoldersAsync()
+        {
+            if (_busy || _deviceBusy) return;
+            LocalPlaylistSummary summary = _playlistSummary;
+            if (summary == null || summary.UnindexedFolders.Count == 0) return;
+            StringBuilder preview = new StringBuilder();
+            int shown = 0;
+            foreach (string folder in summary.UnindexedFolders)
+            {
+                if (shown >= 6)
+                {
+                    preview.Append("\n…");
+                    break;
+                }
+                preview.Append("\n").Append(folder);
+                shown++;
+            }
+            string text = "有 " + summary.Unindexed + " 首文件存在但未加入本地库。"
+                + "将把以下文件夹加入并扫描（只索引，不改动文件）：" + preview + "\n\n继续？";
+            if (MessageBox.Show(this, text, "收录到本地库", MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question) != DialogResult.Yes) return;
+            foreach (string folder in summary.UnindexedFolders)
+                _index.AddFolder(folder, true);
+            _store.Save(_index);
+            _indexVersion++;
+            await ScanLibraryAsync();
+        }
+
+        private void CreatePlaylistFlow()
+        {
+            string folder = WplCodec.PlaylistsFolder();
+            if (string.IsNullOrEmpty(folder))
+            {
+                MessageBox.Show(this, "找不到「音乐」文件夹。", "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            using (NamePromptDialog dialog = new NamePromptDialog("新建歌单", "歌单名称"))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                string name = dialog.Value;
+                if (string.IsNullOrEmpty(name)) return;
+                try
+                {
+                    string file = WplCodec.AllocateFile(folder, name);
+                    WplCodec.Write(file, name, new string[0]);
+                    ReloadWmpPlaylists();
+                    RenderList();
+                    SetStatus("已创建歌单「" + name + "」");
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "创建歌单失败：" + ex.Message, "Garmin Music",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+        }
+
+        private void AddSelectionToPlaylist()
+        {
+            if (_list == null || _list.SelectedCount == 0) return;
+            List<LocalTrack> tracks = new List<LocalTrack>();
+            foreach (LibraryListRow row in _list.SelectedItems)
+            {
+                LocalTrack track = row.Tag as LocalTrack;
+                if (track != null) tracks.Add(track);
+            }
+            if (tracks.Count == 0) return;
+            ReloadWmpPlaylists();
+            using (PlaylistPickerDialog picker = new PlaylistPickerDialog(_wmpPlaylists, tracks.Count))
+            {
+                if (picker.ShowDialog(this) != DialogResult.OK) return;
+                if (picker.NewPlaylistRequested) CreatePlaylistWithTracks(tracks);
+                else if (picker.SelectedPlaylist != null)
+                    AppendTracksToPlaylist(picker.SelectedPlaylist.FilePath, tracks);
+            }
+        }
+
+        private void CreatePlaylistWithTracks(IList<LocalTrack> tracks)
+        {
+            string folder = WplCodec.PlaylistsFolder();
+            if (string.IsNullOrEmpty(folder)) return;
+            using (NamePromptDialog dialog = new NamePromptDialog("新建歌单", "歌单名称"))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                string name = dialog.Value;
+                if (string.IsNullOrEmpty(name)) return;
+                try
+                {
+                    string file = WplCodec.AllocateFile(folder, name);
+                    List<string> sources = new List<string>();
+                    foreach (LocalTrack track in tracks) sources.Add(track.Path);
+                    WplCodec.Write(file, name, sources);
+                    ReloadWmpPlaylists();
+                    RenderList();
+                    SetStatus("已新建歌单「" + name + "」并添加 " + tracks.Count + " 首");
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "创建歌单失败：" + ex.Message, "Garmin Music",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+        }
+
+        private void AppendTracksToPlaylist(string path, IList<LocalTrack> tracks)
+        {
+            try
+            {
+                WplPlaylist playlist = WplCodec.Read(path);
+                HashSet<string> existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                List<string> sources = new List<string>();
+                foreach (WplEntry entry in playlist.Entries)
+                {
+                    existing.Add(LibraryIndex.NormalizePath(entry.Path));
+                    sources.Add(entry.Source);
+                }
+                int added = 0;
+                foreach (LocalTrack track in tracks)
+                    if (existing.Add(LibraryIndex.NormalizePath(track.Path)))
+                    {
+                        sources.Add(track.Path);
+                        added++;
+                    }
+                if (added == 0)
+                {
+                    SetStatus("所选曲目已在歌单中");
+                    return;
+                }
+                WplCodec.Write(path, playlist.Name, sources);
+                ReloadWmpPlaylists();
+                if (_view == LocalView.Playlists) RenderList();
+                SetStatus("已添加 " + added + " 首到「" + playlist.Name + "」");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "写入歌单失败：" + ex.Message, "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void DeleteSelectedLocalPlaylist()
+        {
+            if (_list == null) return;
+            List<WplPlaylist> playlists = new List<WplPlaylist>();
+            foreach (LibraryListRow row in _list.SelectedItems)
+            {
+                WplPlaylist playlist = row.Tag as WplPlaylist;
+                if (playlist != null) playlists.Add(playlist);
+            }
+            if (playlists.Count == 0) return;
+            StringBuilder names = new StringBuilder();
+            int shown = 0;
+            foreach (WplPlaylist playlist in playlists)
+            {
+                if (shown >= 8)
+                {
+                    names.Append("\n…共 " + playlists.Count + " 个");
+                    break;
+                }
+                names.Append("\n").Append(playlist.Name);
+                shown++;
+            }
+            string question = "删除选中的 " + playlists.Count + " 个歌单？" + names + "\n\n"
+                + "会从 Windows Media Player 歌单文件夹删除对应 .wpl 文件（移入回收站），"
+                + "WMP 中也会消失；歌曲文件不受影响。";
+            if (MessageBox.Show(this, question, "删除歌单", MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            string again = "再次确认：即将删除 " + playlists.Count
+                + " 个歌单文件并移入回收站。确定继续？";
+            if (MessageBox.Show(this, again, "再次确认", MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            ShellFileDeleter deleter = new ShellFileDeleter();
+            int deleted = 0;
+            List<string> failed = new List<string>();
+            foreach (WplPlaylist playlist in playlists)
+            {
+                try
+                {
+                    deleter.DeleteFile(playlist.FilePath, false);
+                    deleted++;
+                }
+                catch (Exception ex)
+                {
+                    failed.Add(playlist.Name + "（" + ex.Message + "）");
+                }
+            }
+            ReloadWmpPlaylists();
+            RenderList();
+            SetStatus("已删除 " + deleted + " 个歌单");
+            if (failed.Count > 0)
+            {
+                StringBuilder message = new StringBuilder();
+                message.AppendLine("有 " + failed.Count + " 个歌单删除失败：");
+                foreach (string item in failed) message.AppendLine(item);
+                MessageBox.Show(this, message.ToString(), "删除歌单",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void RemoveSelectedFromPlaylist()
+        {
+            if (_detailType != "playlist" || string.IsNullOrEmpty(_detailPlaylistPath)) return;
+            List<string> selected = new List<string>();
+            foreach (LibraryListRow row in _list.SelectedItems)
+            {
+                LocalTrack track = row.Tag as LocalTrack;
+                if (track != null)
+                {
+                    selected.Add(LibraryIndex.NormalizePath(track.Path));
+                    continue;
+                }
+                WplEntry entry = row.Tag as WplEntry;
+                if (entry != null) selected.Add(LibraryIndex.NormalizePath(entry.Path));
+            }
+            if (selected.Count == 0) return;
+            if (MessageBox.Show(this, "从歌单中移除选中的 " + selected.Count + " 首？",
+                "Garmin Music", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+            try
+            {
+                WplPlaylist playlist = WplCodec.Read(_detailPlaylistPath);
+                HashSet<string> remove = new HashSet<string>(selected, StringComparer.OrdinalIgnoreCase);
+                List<string> sources = new List<string>();
+                int removed = 0;
+                foreach (WplEntry entry in playlist.Entries)
+                {
+                    string effective = entry.Path;
+                    bool exists = false;
+                    try { exists = File.Exists(effective); }
+                    catch { }
+                    if (!exists)
+                    {
+                        string moved = FindMovedFile(effective);
+                        if (moved != null) effective = moved;
+                    }
+                    if (remove.Contains(LibraryIndex.NormalizePath(effective)))
+                    {
+                        removed++;
+                        continue;
+                    }
+                    sources.Add(entry.Source);
+                }
+                WplCodec.Write(_detailPlaylistPath, playlist.Name, sources);
+                ReloadWmpPlaylists();
+                RenderList();
+                SetStatus("已从歌单移除 " + removed + " 首");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "写入歌单失败：" + ex.Message, "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private LibraryListRow BuildTrackRow(LocalTrack track)
@@ -2590,6 +3295,10 @@ namespace GarminMusicManager.App
             if (_deviceDetailButton != null) _deviceDetailButton.Visible = false;
             if (_deletePlaylistButton != null) _deletePlaylistButton.Visible = false;
             if (_undoDeleteButton != null) _undoDeleteButton.Visible = false;
+            if (_syncPlaylistButton != null) _syncPlaylistButton.Visible = false;
+            if (_playlistRemoveButton != null) _playlistRemoveButton.Visible = false;
+            if (_playlistIndexButton != null) _playlistIndexButton.Visible = false;
+            if (_playlistDeleteButton != null) _playlistDeleteButton.Visible = false;
             bool removable = false;
             string removeText = "移出选中文件夹";
             if (_detailType == "folder" && IsWatchedRoot(_detailFolder))
@@ -2621,20 +3330,57 @@ namespace GarminMusicManager.App
                 _clearSelectionButton.Visible = count > 0;
                 _clearSelectionButton.Enabled = count > 0;
             }
+            bool playlistsRoot = _detailType == null && _view == LocalView.Playlists;
             if (folderRootView)
                 _selectionLabel.Text = count == 0
                     ? "选中文件夹后可移出；双击进入" : "已选 " + count + " 项";
+            else if (playlistsRoot)
+                _selectionLabel.Text = count == 0
+                    ? "双击歌单查看曲目" : "已选 " + count + " 个歌单";
             else
                 _selectionLabel.Text = count == 0 ? "未选择歌曲" : "已选 " + count + " 首";
-            _importButton.Enabled = count > 0 && !_busy;
-            _importButton.Visible = true;
+            bool playlistDetail = _detailType == "playlist";
+            if (playlistsRoot)
+            {
+                WplPlaylist selectedPlaylist = count == 1
+                    ? _list.SelectedItems[0].Tag as WplPlaylist : null;
+                _playlistSummary = selectedPlaylist != null
+                    ? ResolvePlaylist(selectedPlaylist, TrackLookup())
+                    : null;
+            }
+            _importButton.Enabled = count > 0 && !_busy && !playlistDetail && !playlistsRoot;
+            _importButton.Visible = !playlistDetail && !playlistsRoot;
             if (_deleteLocalButton != null)
             {
-                _deleteLocalButton.Visible = count > 0;
+                _deleteLocalButton.Visible = count > 0 && !playlistDetail && !playlistsRoot;
                 _deleteLocalButton.Enabled = count > 0 && !_busy && !_autoScanRunning;
             }
-            _addPlaylistButton.Enabled = false;
-            _addPlaylistButton.Visible = !folderRootView && !folderDetailView;
+            _addPlaylistButton.Enabled = count > 0 && !_busy && !playlistDetail && !playlistsRoot;
+            _addPlaylistButton.Visible = !folderRootView && !folderDetailView
+                && !playlistDetail && !playlistsRoot;
+            if (_syncPlaylistButton != null)
+            {
+                _syncPlaylistButton.Visible = playlistDetail;
+                _syncPlaylistButton.Enabled = playlistDetail && !_busy && !_deviceBusy;
+            }
+            if (_playlistRemoveButton != null)
+            {
+                _playlistRemoveButton.Visible = playlistDetail && count > 0;
+                _playlistRemoveButton.Enabled = playlistDetail && count > 0 && !_busy;
+            }
+            if (_playlistIndexButton != null)
+            {
+                bool canIndex = (playlistDetail || playlistsRoot)
+                    && _playlistSummary != null && _playlistSummary.Unindexed > 0 && !_busy;
+                _playlistIndexButton.Visible = canIndex;
+                _playlistIndexButton.Enabled = canIndex;
+            }
+            if (_playlistDeleteButton != null)
+            {
+                bool canDeletePlaylist = playlistsRoot && count > 0 && !_busy;
+                _playlistDeleteButton.Visible = canDeletePlaylist;
+                _playlistDeleteButton.Enabled = canDeletePlaylist;
+            }
         }
 
         private void UpdateFooter()
@@ -3461,8 +4207,96 @@ namespace GarminMusicManager.App
             return "";
         }
 
+        private async Task SyncPlaylistToDeviceAsync()
+        {
+            if (_busy || _deviceBusy) return;
+            WplPlaylist playlist = LoadPlaylist(_detailPlaylistPath);
+            if (playlist == null)
+            {
+                SetStatus("歌单文件不存在或无法读取");
+                return;
+            }
+            LocalPlaylistSummary summary = ResolvePlaylist(playlist, TrackLookup());
+            if (summary.Tracks.Count == 0)
+            {
+                MessageBox.Show(this, summary.Unindexed > 0
+                    ? "歌单曲目都在磁盘上，但还没有加入本地库。先点底栏「收录到本地库」，扫描后再同步。"
+                    : "歌单里的文件在本机都找不到了，无法同步。",
+                    "Garmin Music", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string question = "把「" + playlist.Name + "」同步到手表："
+                + summary.Tracks.Count + " 首";
+            if (summary.Unindexed > 0) question += "，跳过未入库 " + summary.Unindexed + " 首";
+            if (summary.Missing > 0) question += "，跳过多缺失 " + summary.Missing + " 首";
+            question += "。手表上同名歌单会被替换（曲目不会被删除）。继续？";
+            if (MessageBox.Show(this, question, "同步到手表", MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+            DeviceSnapshot snapshot = await ScanDeviceAsync();
+            if (snapshot == null) return;
+            PlaylistInfo existing = null;
+            foreach (PlaylistInfo candidate in snapshot.Report.Playlists)
+                if (string.Equals(candidate.Name, playlist.Name,
+                    StringComparison.OrdinalIgnoreCase))
+                {
+                    existing = candidate;
+                    break;
+                }
+            List<string> replaceIds = new List<string>();
+            if (existing != null)
+            {
+                if (!await BackupWatchPlaylistsAsync(snapshot)) return;
+                replaceIds.Add(existing.File.ObjectId);
+            }
+            await ImportTracksAsync(summary.Tracks, playlist.Name, true, null,
+                replaceIds, snapshot);
+        }
+
+        private async Task<bool> BackupWatchPlaylistsAsync(DeviceSnapshot snapshot)
+        {
+            string error = null;
+            string backupPath = "";
+            bool ok = false;
+            using (BusyDialog dialog = new BusyDialog("正在备份手表歌单",
+                "更新前先把原歌单备份到本机"))
+            {
+                dialog.Shown += async delegate
+                {
+                    dialog.Report("正在备份歌单…", 0, 0);
+                    try
+                    {
+                        await Task.Run(delegate
+                        {
+                            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                            backupPath = Path.Combine(UiBackupRoot(), stamp);
+                            BackupService backup = new BackupService(backupPath);
+                            using (WpdSession session = new WpdSession())
+                            {
+                                session.Open(snapshot.PnpId);
+                                backup.BackupPlaylists(session, snapshot.Report.Playlists);
+                            }
+                        });
+                        ok = true;
+                    }
+                    catch (Exception ex) { error = ex.Message; }
+                    finally { dialog.Finish(); }
+                };
+                dialog.ShowDialog(this);
+            }
+            if (!ok)
+            {
+                MessageBox.Show(this, "备份手表歌单失败，已取消同步：" + error,
+                    "Garmin Music", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            PruneUiBackups(backupPath);
+            return true;
+        }
+
         private async Task ImportTracksAsync(IList<LocalTrack> tracks, string suggestedPlaylist,
-            bool createPlaylist, IList<ImportPlaylistGroup> groups)
+            bool createPlaylist, IList<ImportPlaylistGroup> groups,
+            IList<string> replacePlaylistObjectIds = null, DeviceSnapshot knownSnapshot = null)
         {
             if (_busy) return;
             if (_autoScanRunning)
@@ -3482,7 +4316,9 @@ namespace GarminMusicManager.App
             if (_importPlaylistButton != null) _importPlaylistButton.Enabled = false;
             try
             {
-                DeviceSnapshot snapshot = await ScanDeviceAsync();
+                DeviceSnapshot snapshot = knownSnapshot != null
+                    ? knownSnapshot
+                    : await ScanDeviceAsync();
                 if (snapshot == null) return;
                 if (!snapshot.HasApproval)
                 {
@@ -3497,6 +4333,12 @@ namespace GarminMusicManager.App
                     groups))
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    if (replacePlaylistObjectIds != null && replacePlaylistObjectIds.Count > 0
+                        && dialog.Plan != null && dialog.Plan.Playlists != null)
+                    {
+                        foreach (ImportPlaylistPlan list in dialog.Plan.Playlists)
+                            list.ReplaceObjectIds.AddRange(replacePlaylistObjectIds);
+                    }
                     await ExecuteImportAsync(dialog.Plan, snapshot);
                 }
             }
@@ -3512,57 +4354,77 @@ namespace GarminMusicManager.App
 
         private async Task<DeviceSnapshot> ScanDeviceAsync()
         {
+            if (_staleDeviceScan != null && !_staleDeviceScan.IsCompleted)
+            {
+                MessageBox.Show(this, "上一次读取手表仍在后台结束，请稍候再试。", "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return null;
+            }
+
             DeviceSnapshot snapshot = null;
             string error = null;
-            using (BusyDialog dialog = new BusyDialog("正在读取手表", "只读扫描，不会修改手表"))
+            bool canceled = false;
+            bool timedOut = false;
+            using (BusyDialog dialog = new BusyDialog("正在读取手表", "只读扫描，不会修改手表", true))
             {
                 dialog.Shown += async delegate
                 {
                     dialog.Report("正在读取手表音乐…", 0, 0);
+                    Task<DeviceSnapshot> scan = Task.Run(delegate
+                    {
+                        return ScanDeviceCore(delegate(int count)
+                        {
+                            dialog.Report("正在读取手表音乐… 已发现 " + count + " 个对象", 0, 0);
+                        });
+                    });
+                    DateTime deadline = DateTime.UtcNow.AddSeconds(DeviceScanTimeoutSeconds);
                     try
                     {
-                        snapshot = await Task.Run(delegate
+                        bool abandoned = false;
+                        while (!scan.IsCompleted)
                         {
-                            Preflight.RefuseIfExpressRunning();
-                            WpdDeviceInfo target = FindGarminDevice();
-                            if (target == null)
-                                throw new InvalidOperationException(
-                                    "没有检测到 Garmin 手表。解锁手表、连接 USB 后重试。");
-                            using (WpdSession session = new WpdSession())
+                            await Task.Delay(200);
+                            if (dialog.CancelRequested)
                             {
-                                session.Open(target.PnpId);
-                                GarminPaths paths = GarminDeviceXml.Parse(session.ReadDeviceXml());
-                                if (!paths.RootTrusted)
-                                    throw new InvalidOperationException("手表媒体根不可信，拒绝导入");
-                                ScanReport report = DeviceScanner.Scan(session, paths);
-                                ulong free = session.GetFreeSpace();
-                                DeviceLedger ledger = DeviceLedger.Load(target.PnpId);
-                                ledger.StorageObjectId = session.StorageObjectId;
-                                bool approved = true;
-                                try
-                                {
-                                    WriteApprovalStore.Require(target.PnpId,
-                                        session.StorageObjectId);
-                                }
-                                catch { approved = false; }
-                                DeviceSnapshot value = new DeviceSnapshot();
-                                value.PnpId = target.PnpId;
-                                value.StorageObjectId = session.StorageObjectId;
-                                value.Name = target.FriendlyName;
-                                value.Paths = paths;
-                                value.Index = DeviceIndex.FromReport(report, target.PnpId,
-                                    session.StorageObjectId, free);
-                                value.Report = report;
-                                value.Ledger = ledger;
-                                value.HasApproval = approved;
-                                return value;
+                                canceled = true;
+                                abandoned = true;
+                                break;
                             }
-                        });
+                            if (DateTime.UtcNow >= deadline)
+                            {
+                                timedOut = true;
+                                abandoned = true;
+                                break;
+                            }
+                        }
+                        if (abandoned)
+                        {
+                            TrackStaleDeviceScan(scan);
+                            return;
+                        }
+                        try { snapshot = await scan; }
+                        catch (Exception ex) { error = ex.Message; }
                     }
-                    catch (Exception ex) { error = ex.Message; }
-                    finally { dialog.Finish(); }
+                    finally
+                    {
+                        dialog.Finish();
+                    }
                 };
                 dialog.ShowDialog(this);
+            }
+
+            if (canceled)
+            {
+                SetStatus("已取消读取手表");
+                return null;
+            }
+            if (timedOut)
+            {
+                SetStatus("读取手表超时");
+                MessageBox.Show(this, "读取手表超过 " + DeviceScanTimeoutSeconds / 60
+                    + " 分钟仍未完成，已结束等待。请拔掉手表重新连接后再试。",
+                    "读取超时", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return null;
             }
             if (!string.IsNullOrEmpty(error))
             {
@@ -3571,6 +4433,66 @@ namespace GarminMusicManager.App
                 return null;
             }
             return snapshot;
+        }
+
+        private void TrackStaleDeviceScan(Task scan)
+        {
+            _staleDeviceScan = scan;
+            scan.ContinueWith(delegate(Task finished)
+            {
+                try { finished.Wait(); }
+                catch (Exception) { }
+                try
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        if (object.ReferenceEquals(_staleDeviceScan, finished))
+                            _staleDeviceScan = null;
+                    }));
+                }
+                catch (Exception) { }
+            }, TaskScheduler.Default);
+        }
+
+        private DeviceSnapshot ScanDeviceCore(Action<int> onObject)
+        {
+            Preflight.RefuseIfExpressRunning();
+            WpdDeviceInfo target = FindGarminDevice();
+            if (target == null)
+                throw new InvalidOperationException(
+                    "没有检测到 Garmin 手表。解锁手表、连接 USB 后重试。");
+            using (WpdSession session = new WpdSession())
+            {
+                session.Open(target.PnpId);
+                GarminPaths paths = GarminDeviceXml.Parse(session.ReadDeviceXml());
+                if (!paths.RootTrusted)
+                    throw new InvalidOperationException("手表媒体根不可信，拒绝导入");
+                ScanReport report = DeviceScanner.Scan(session, paths, onObject);
+                ulong capacity = 0;
+                ulong free = 0;
+                session.GetStorageSpace(out capacity, out free);
+                DeviceLedger ledger = DeviceLedger.Load(target.PnpId);
+                ledger.StorageObjectId = session.StorageObjectId;
+                bool approved = true;
+                try
+                {
+                    WriteApprovalStore.Require(target.PnpId, session.StorageObjectId);
+                }
+                catch { approved = false; }
+                DeviceSnapshot value = new DeviceSnapshot();
+                value.PnpId = target.PnpId;
+                value.StorageObjectId = session.StorageObjectId;
+                value.Name = target.FriendlyName;
+                value.Paths = paths;
+                value.Index = DeviceIndex.FromReport(report, target.PnpId,
+                    session.StorageObjectId, free);
+                value.Report = report;
+                value.Ledger = ledger;
+                value.HasApproval = approved;
+                value.Capacity = capacity;
+                value.FreeSpace = free;
+                return value;
+            }
         }
 
         private async Task<bool> VerifyWriteAsync(DeviceSnapshot snapshot)
@@ -3842,13 +4764,45 @@ namespace GarminMusicManager.App
 
         private void UpdateWindowRegion()
         {
-            if (WindowState == FormWindowState.Normal
-                && ClientSize.Width >= 400 && ClientSize.Height >= 300)
+            bool normal = WindowState == FormWindowState.Normal;
+            if (normal && ClientSize.Width >= 400 && ClientSize.Height >= 300)
             {
-                using (GraphicsPath path = Theme.Round(ClientRectangle, 10))
+                using (GraphicsPath path = Theme.Round(ClientRectangle, Theme.WindowCornerRadius))
                     Region = new Region(path);
             }
             else Region = null;
+            ApplyCornerClip(_topBar, normal, true);
+            ApplyCornerClip(_bodyPanel, normal, false);
+        }
+
+        private static void ApplyCornerClip(Control control, bool round, bool top)
+        {
+            if (control == null || control.Width <= 0 || control.Height <= 0) return;
+            GraphicsPath path = round
+                ? (top
+                    ? Theme.RoundTop(control.ClientRectangle, Theme.WindowCornerRadius - 2)
+                    : Theme.RoundBottom(control.ClientRectangle, Theme.WindowCornerRadius - 2))
+                : null;
+            Region previous = control.Region;
+            control.Region = path != null ? new Region(path) : null;
+            if (path != null) path.Dispose();
+            if (previous != null) previous.Dispose();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (WindowState != FormWindowState.Normal || Width < 4 || Height < 4) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath outer = Theme.Round(new Rectangle(0, 0, Width, Height),
+                Theme.WindowCornerRadius))
+            using (SolidBrush border = new SolidBrush(Theme.WindowBorder))
+                g.FillPath(border, outer);
+            using (GraphicsPath inner = Theme.Round(new Rectangle(2, 2, Width - 4, Height - 4),
+                Theme.WindowCornerRadius - 2))
+            using (SolidBrush fill = new SolidBrush(BackColor))
+                g.FillPath(fill, inner);
         }
 
         protected override void OnResize(EventArgs e)
@@ -3891,6 +4845,8 @@ namespace GarminMusicManager.App
             public ScanReport Report;
             public DeviceLedger Ledger;
             public bool HasApproval;
+            public ulong Capacity;
+            public ulong FreeSpace;
         }
 
         private sealed class DeleteWorkerResult
