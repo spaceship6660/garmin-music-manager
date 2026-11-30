@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using GarminMusicManager.Core.Garmin;
 using GarminMusicManager.Core.Safety;
 using GarminMusicManager.Core.Services;
@@ -13,6 +14,9 @@ namespace GarminMusicManager.Core.Import
 {
     public static class ImportService
     {
+        // FR965 firmware drops playlist entries beyond 200 (observed 2026-11-30).
+        public const int MaxPlaylistEntriesPerFile = 200;
+
         public static ImportResult Execute(ImportPlan plan, IWpdSession session,
             GarminPaths paths, DeviceLedger ledger, Action<ImportProgress> progress,
             Func<bool> cancelled)
@@ -136,16 +140,17 @@ namespace GarminMusicManager.Core.Import
                 {
                     try
                     {
-                        int entries;
-                        string fileName = WritePlaylist(session, paths, playlist, byTrack,
-                            byHash, out entries);
-                        if (entries <= 0) continue;
-                        ImportPlaylistOutcome outcome = new ImportPlaylistOutcome();
-                        outcome.Name = fileName;
-                        outcome.Entries = entries;
-                        result.Playlists.Add(outcome);
-                        if (string.IsNullOrEmpty(result.PlaylistName))
-                            result.PlaylistName = fileName;
+                        IList<PlaylistWriteResult> written = WritePlaylist(session, paths, playlist,
+                            byTrack, byHash);
+                        foreach (PlaylistWriteResult chunk in written)
+                        {
+                            ImportPlaylistOutcome outcome = new ImportPlaylistOutcome();
+                            outcome.Name = chunk.FileName;
+                            outcome.Entries = chunk.Entries;
+                            result.Playlists.Add(outcome);
+                            if (string.IsNullOrEmpty(result.PlaylistName))
+                                result.PlaylistName = chunk.FileName;
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -265,13 +270,19 @@ namespace GarminMusicManager.Core.Import
             return parent;
         }
 
-        private static string WritePlaylist(IWpdSession session, GarminPaths paths,
-            ImportPlaylistPlan playlist, IDictionary<string, string> byTrack,
-            IDictionary<string, string> byHash, out int entries)
+        private sealed class PlaylistWriteResult
         {
-            entries = 0;
+            public string FileName;
+            public int Entries;
+        }
+
+        private static IList<PlaylistWriteResult> WritePlaylist(IWpdSession session, GarminPaths paths,
+            ImportPlaylistPlan playlist, IDictionary<string, string> byTrack,
+            IDictionary<string, string> byHash)
+        {
+            List<PlaylistWriteResult> results = new List<PlaylistWriteResult>();
             string baseName = SafePlaylistName(playlist.Name);
-            if (string.IsNullOrEmpty(baseName)) return "";
+            if (string.IsNullOrEmpty(baseName)) return results;
             WpdEntry root = WpdLookup.Find(session, paths.PlaylistRoot);
             if (root == null || !root.IsFolder)
                 throw new InvalidOperationException("Playlist root not found: " + paths.PlaylistRoot);
@@ -301,40 +312,80 @@ namespace GarminMusicManager.Core.Import
                 string key = Normalize(path);
                 if (seen.Add(key)) devicePaths.Add(path);
             }
-            if (devicePaths.Count == 0) return "";
+            if (devicePaths.Count == 0) return results;
 
-            if (playlist.ReplaceObjectIds != null)
+            if (playlist.ReplaceObjectIds != null && playlist.ReplaceObjectIds.Count > 0)
             {
                 foreach (string staleObjectId in playlist.ReplaceObjectIds)
                     if (!string.IsNullOrEmpty(staleObjectId)) session.DeleteObject(staleObjectId);
+                DeleteStaleChunks(session, paths, baseName);
             }
-            string fileName = baseName + ".m3u8";
-            if (playlist.ReplaceObjectIds == null || playlist.ReplaceObjectIds.Count == 0)
+
+            int chunkIndex = 0;
+            for (int start = 0; start < devicePaths.Count; start += MaxPlaylistEntriesPerFile)
             {
-                int suffix = 2;
-                while (WpdLookup.Find(session, paths.PlaylistRoot + "\\" + fileName) != null)
-                {
-                    fileName = baseName + " (" + suffix + ").m3u8";
-                    suffix++;
-                    if (suffix > 999)
-                        throw new InvalidOperationException("Too many playlists with that name");
-                }
+                chunkIndex++;
+                int count = Math.Min(MaxPlaylistEntriesPerFile, devicePaths.Count - start);
+                List<string> chunkPaths = devicePaths.GetRange(start, count);
+                string fileName = FreeChunkName(session, paths, baseName, chunkIndex);
+                StringBuilder text = new StringBuilder();
+                foreach (string path in chunkPaths)
+                    text.Append("0:/").Append(path.Replace('\\', '/')).Append("\r\n");
+                string objectId = session.WriteTextFile(root.ObjectId, fileName, text.ToString());
+                string readBack = session.ReadTextFile(objectId);
+                HashSet<string> expected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string path in chunkPaths) expected.Add(Normalize(path));
+                HashSet<string> actual = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (PlaylistEntry entry in M3uCodec.Parse(readBack, ""))
+                    actual.Add(Normalize(entry.Path));
+                if (!expected.IsSubsetOf(actual))
+                    throw new InvalidOperationException("Playlist verification failed: " + fileName);
+                PlaylistWriteResult result = new PlaylistWriteResult();
+                result.FileName = fileName;
+                result.Entries = chunkPaths.Count;
+                results.Add(result);
             }
-            StringBuilder text = new StringBuilder();
-            foreach (string path in devicePaths)
-                text.Append("0:/").Append(path.Replace('\\', '/')).Append("\r\n");
-            string content = text.ToString();
-            string objectId = session.WriteTextFile(root.ObjectId, fileName, content);
-            string readBack = session.ReadTextFile(objectId);
-            HashSet<string> expected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string path in devicePaths) expected.Add(Normalize(path));
-            HashSet<string> actual = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (PlaylistEntry entry in M3uCodec.Parse(readBack, ""))
-                actual.Add(Normalize(entry.Path));
-            if (!expected.IsSubsetOf(actual))
-                throw new InvalidOperationException("Playlist verification failed: " + fileName);
-            entries = devicePaths.Count;
-            return fileName;
+            return results;
+        }
+
+        private static string ChunkFileName(string baseName, int index)
+        {
+            return index == 1 ? baseName + ".m3u8" : baseName + " (" + index + ").m3u8";
+        }
+
+        private static string FreeChunkName(IWpdSession session, GarminPaths paths,
+            string baseName, int index)
+        {
+            int candidate = index;
+            while (WpdLookup.Find(session, paths.PlaylistRoot + "\\"
+                + ChunkFileName(baseName, candidate)) != null)
+            {
+                candidate++;
+                if (candidate > index + 999)
+                    throw new InvalidOperationException("Too many playlists with that name");
+            }
+            return ChunkFileName(baseName, candidate);
+        }
+
+        private static void DeleteStaleChunks(IWpdSession session, GarminPaths paths,
+            string baseName)
+        {
+            Regex pattern = new Regex("^" + Regex.Escape(baseName)
+                + " \\(\\d+\\)\\.m3u8$", RegexOptions.IgnoreCase);
+            string rootPath = Normalize(paths.PlaylistRoot);
+            List<WpdEntry> stale = new List<WpdEntry>();
+            foreach (WpdEntry entry in session.EnumerateAll())
+            {
+                if (entry.IsFolder) continue;
+                string parent = Path.GetDirectoryName(entry.Path ?? "");
+                if (!string.Equals(Normalize(parent), rootPath, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (pattern.IsMatch(entry.Name ?? "")) stale.Add(entry);
+            }
+            foreach (WpdEntry entry in stale)
+                if (!WpdRetry.DeleteWithReconcile(session, entry.ObjectId, entry.Path))
+                    throw new InvalidOperationException(
+                        "Stale playlist delete failed: " + entry.Path);
         }
 
         private static void BuildPlaylistLookup(ImportPlan plan, ImportResult result,

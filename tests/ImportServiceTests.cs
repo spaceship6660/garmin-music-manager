@@ -395,6 +395,144 @@ namespace GarminMusicManager.Tests
             }
         }
 
+        private static void AddExistingTrack(FakeWpdSession fake, string path)
+        {
+            WpdEntry entry = new WpdEntry();
+            entry.ObjectId = "T" + Guid.NewGuid().ToString("N");
+            entry.ParentId = "D";
+            entry.Path = path;
+            entry.Name = Path.GetFileName(path);
+            entry.Size = 10;
+            fake.AddEntry(entry);
+            fake.AddFile(entry.ObjectId, new byte[10]);
+        }
+
+        private static void AddPlaylist(FakeWpdSession fake, string objectId,
+            string path, string text)
+        {
+            WpdEntry entry = new WpdEntry();
+            entry.ObjectId = objectId;
+            entry.ParentId = "D";
+            entry.Path = path;
+            entry.Name = Path.GetFileName(path);
+            fake.AddEntry(entry);
+            fake.AddFile(objectId, System.Text.Encoding.UTF8.GetBytes(text));
+        }
+
+        private static ImportItem AlreadyOnDeviceItem(string path)
+        {
+            ImportItem item = new ImportItem();
+            item.Local = new LocalTrack();
+            item.Status = ImportItemStatus.AlreadyOnDevice;
+            item.ExistingPath = path;
+            return item;
+        }
+
+        private static int CountLines(string text)
+        {
+            int count = 0;
+            foreach (string line in text.Split(new char[] { '\n' }))
+                if (line.Trim().Length > 0) count++;
+            return count;
+        }
+
+        [Test]
+        public static void PlaylistOver200SplitsIntoChunks()
+        {
+            FakeWpdSession fake = Device();
+            ImportPlan plan = new ImportPlan();
+            plan.Options.CreatePlaylist = true;
+            plan.Options.PlaylistName = "Big";
+            for (int i = 0; i < 205; i++)
+            {
+                string path = "Music\\Artist\\Album\\t" + i.ToString("000") + ".mp3";
+                AddExistingTrack(fake, path);
+                plan.Items.Add(AlreadyOnDeviceItem(path));
+            }
+
+            ImportResult result = ImportService.Execute(plan, fake, Paths(), null, null, null);
+
+            Check.Equal(2, result.Playlists.Count, "chunk count");
+            Check.Equal(200, result.Playlists[0].Entries, "chunk1 entries");
+            Check.Equal(5, result.Playlists[1].Entries, "chunk2 entries");
+            WpdEntry first = FindByPath(fake, "Music\\Big.m3u8");
+            WpdEntry second = FindByPath(fake, "Music\\Big (2).m3u8");
+            Check.True(first != null, "chunk1 file");
+            Check.True(second != null, "chunk2 file");
+            string text1 = fake.ReadTextFile(first.ObjectId);
+            string text2 = fake.ReadTextFile(second.ObjectId);
+            Check.Equal(200, CountLines(text1), "chunk1 lines");
+            Check.Equal(5, CountLines(text2), "chunk2 lines");
+            Check.True(text1.Contains("t000.mp3"), "chunk1 first");
+            Check.True(text1.Contains("t199.mp3"), "chunk1 last");
+            Check.True(!text1.Contains("t200.mp3"), "chunk1 no overflow");
+            Check.True(text2.Contains("t200.mp3"), "chunk2 first");
+            Check.True(text2.Contains("t204.mp3"), "chunk2 last");
+        }
+
+        [Test]
+        public static void ReplaceRemovesStaleChunksButKeepsOtherPlaylists()
+        {
+            FakeWpdSession fake = Device();
+            ImportPlan plan = new ImportPlan();
+            plan.Options.CreatePlaylist = true;
+            plan.Options.PlaylistName = "Big";
+            for (int i = 0; i < 3; i++)
+            {
+                string path = "Music\\Artist\\Album\\t" + i.ToString("000") + ".mp3";
+                AddExistingTrack(fake, path);
+                plan.Items.Add(AlreadyOnDeviceItem(path));
+            }
+            AddPlaylist(fake, "P1", "Music\\Big.m3u8", "0:/Music/old.mp3\r\n");
+            AddPlaylist(fake, "P2", "Music\\Big (2).m3u8", "0:/Music/old2.mp3\r\n");
+            AddPlaylist(fake, "P3", "Music\\Big (3).m3u8", "0:/Music/old3.mp3\r\n");
+            AddPlaylist(fake, "P4", "Music\\Biggie.m3u8", "0:/Music/other.mp3\r\n");
+            ImportPlaylistPlan list = new ImportPlaylistPlan();
+            list.Name = "Big";
+            foreach (ImportItem item in plan.Items) list.Items.Add(item);
+            list.ReplaceObjectIds.Add("P1");
+            plan.Playlists.Add(list);
+
+            ImportResult result = ImportService.Execute(plan, fake, Paths(), null, null, null);
+
+            Check.Equal(1, result.Playlists.Count, "one chunk");
+            Check.Equal(3, result.Playlists[0].Entries, "entries");
+            WpdEntry playlist = FindByPath(fake, "Music\\Big.m3u8");
+            Check.True(playlist != null, "rewritten playlist");
+            Check.Equal(3, CountLines(fake.ReadTextFile(playlist.ObjectId)), "rewritten lines");
+            Check.True(FindByPath(fake, "Music\\Big (2).m3u8") == null, "stale chunk 2 removed");
+            Check.True(FindByPath(fake, "Music\\Big (3).m3u8") == null, "stale chunk 3 removed");
+            WpdEntry other = FindByPath(fake, "Music\\Biggie.m3u8");
+            Check.True(other != null, "unrelated playlist kept");
+            Check.Equal("0:/Music/other.mp3\r\n", fake.ReadTextFile(other.ObjectId), "unrelated content");
+        }
+
+        [Test]
+        public static void ChunkNamesAvoidExistingPlaylistFiles()
+        {
+            FakeWpdSession fake = Device();
+            AddPlaylist(fake, "USER", "Music\\Big (2).m3u8", "0:/Music/user.mp3\r\n");
+            ImportPlan plan = new ImportPlan();
+            plan.Options.CreatePlaylist = true;
+            plan.Options.PlaylistName = "Big";
+            for (int i = 0; i < 205; i++)
+            {
+                string path = "Music\\Artist\\Album\\t" + i.ToString("000") + ".mp3";
+                AddExistingTrack(fake, path);
+                plan.Items.Add(AlreadyOnDeviceItem(path));
+            }
+
+            ImportResult result = ImportService.Execute(plan, fake, Paths(), null, null, null);
+
+            Check.Equal(2, result.Playlists.Count, "chunk count");
+            Check.True(FindByPath(fake, "Music\\Big.m3u8") != null, "chunk1");
+            Check.Equal("Big (3).m3u8", result.Playlists[1].Name, "chunk2 avoids user file");
+            Check.True(FindByPath(fake, "Music\\Big (3).m3u8") != null, "chunk2 file");
+            WpdEntry user = FindByPath(fake, "Music\\Big (2).m3u8");
+            Check.True(user != null, "user playlist kept");
+            Check.Equal("0:/Music/user.mp3\r\n", fake.ReadTextFile(user.ObjectId), "user content");
+        }
+
         [Test]
         public static void PlaylistIncludesAlreadyPresentTracks()
         {

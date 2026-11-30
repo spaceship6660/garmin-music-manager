@@ -51,6 +51,7 @@ namespace GarminMusicManager.App
         private string _filter = "all";
         private string _group = "none";
         private bool _busy;
+        private bool _deviceWriteOccurred;
 
         private Panel _topBar;
         private Panel _bodyPanel;
@@ -113,6 +114,18 @@ namespace GarminMusicManager.App
         private NavButton _navPlaylists;
         private NavButton _navFolders;
 
+        private AppSettings _appSettings;
+        private bool _settingsMode;
+        private Panel _settingsPanel;
+        private Panel _footerPanel;
+        private NavButton _navSettings;
+        private CheckBox _compareOrderCheck;
+        private UiButton _compareButton;
+        private string _watchCompareNote = "";
+        private DateTime? _watchDataAt;
+        private bool _deviceAutoReadRunning;
+        private System.Windows.Forms.Timer _deviceChangeTimer;
+
         private const int WM_NCHITTEST = 0x84;
         private const int HTLEFT = 10;
         private const int HTRIGHT = 11;
@@ -123,6 +136,10 @@ namespace GarminMusicManager.App
         private const int HTBOTTOMLEFT = 16;
         private const int HTBOTTOMRIGHT = 17;
         private const int EM_SETCUEBANNER = 0x1501;
+        private const int WM_DEVICECHANGE = 0x0219;
+        private const int DBT_DEVNODES_CHANGED = 0x0007;
+        private const int DBT_DEVICEARRIVAL = 0x8000;
+        private const int DBT_DEVICEREMOVECOMPLETE = 0x8004;
 
         private static readonly HashSet<string> AudioFileExtensions = new HashSet<string>(
             StringComparer.OrdinalIgnoreCase)
@@ -159,8 +176,17 @@ namespace GarminMusicManager.App
             _store = new LibraryStore();
             _index = _store.Load();
             _artCache = new AlbumArtCache();
+            _appSettings = AppSettingsStore.Load();
             ReloadWmpPlaylists();
             StartPlaylistWatching();
+
+            _deviceChangeTimer = new System.Windows.Forms.Timer();
+            _deviceChangeTimer.Interval = 2500;
+            _deviceChangeTimer.Tick += delegate
+            {
+                _deviceChangeTimer.Stop();
+                Task ignored = CheckDevicePresenceAsync();
+            };
 
             BuildUi();
             UpdateWindowRegion();
@@ -175,6 +201,7 @@ namespace GarminMusicManager.App
                 StartPeriodicScan();
                 ScheduleAutoScan(1500);
                 BeginInvoke(new Action(UpdateWindowRegion));
+                Task startupCheck = CheckDevicePresenceAsync();
             };
             Shown += delegate { UpdateWindowRegion(); };
             Activated += delegate
@@ -201,6 +228,7 @@ namespace GarminMusicManager.App
                 }
                 if (_watchDebounce != null) { _watchDebounce.Dispose(); _watchDebounce = null; }
                 if (_periodicScan != null) { _periodicScan.Stop(); _periodicScan.Dispose(); _periodicScan = null; }
+                if (_deviceChangeTimer != null) { _deviceChangeTimer.Stop(); _deviceChangeTimer.Dispose(); _deviceChangeTimer = null; }
             };
             FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
@@ -395,6 +423,15 @@ namespace GarminMusicManager.App
             diagNav.Margin = new Padding(0, 0, 0, 2);
             diagNav.Click += async delegate { await RunDiagnosticsAsync(); };
             flow.Controls.Add(diagNav);
+
+            _navSettings = new NavButton();
+            _navSettings.Title = "设置";
+            _navSettings.Icon = NavIcon.None;
+            _navSettings.Width = 192;
+            _navSettings.Height = 38;
+            _navSettings.Margin = new Padding(0, 2, 0, 2);
+            _navSettings.Click += delegate { ShowSettingsView(); };
+            flow.Controls.Add(_navSettings);
 
             sidebar.Controls.Add(flow);
 
@@ -693,6 +730,19 @@ namespace GarminMusicManager.App
             _newPlaylistButton.Click += delegate { CreatePlaylistFlow(); };
             toolbar.Controls.Add(_newPlaylistButton);
 
+            _compareButton = new UiButton();
+            _compareButton.Text = "对比手表";
+            _compareButton.Ghost = true;
+            _compareButton.Width = 96;
+            _compareButton.Height = 24;
+            _compareButton.Font = Theme.Small;
+            _compareButton.ForeColor = Theme.Fg2;
+            _compareButton.HoverColor = Theme.Selection;
+            _compareButton.Visible = false;
+            _compareButton.Location = new Point(448, 1);
+            _compareButton.Click += delegate { RestartWatchCompare(); };
+            toolbar.Controls.Add(_compareButton);
+
             _countLabel = new Label();
             _countLabel.Text = "";
             _countLabel.ForeColor = Theme.Fg3;
@@ -770,7 +820,71 @@ namespace GarminMusicManager.App
 
             _listHost.Controls.Add(_deviceList);
             _listHost.Controls.Add(_list);
+            _settingsPanel = BuildSettingsPanel();
+            _settingsPanel.Visible = false;
+            _listHost.Controls.Add(_settingsPanel);
             return _listHost;
+        }
+
+        private Panel BuildSettingsPanel()
+        {
+            Panel host = new Panel();
+            host.Dock = DockStyle.Fill;
+            host.BackColor = Theme.Canvas;
+
+            CardPanel card = new CardPanel();
+            card.Dock = DockStyle.Top;
+            card.Height = 160;
+            host.Controls.Add(card);
+
+            Label heading = new Label();
+            heading.Text = "歌单同步对比";
+            heading.Font = Theme.BodyBold;
+            heading.ForeColor = Theme.Text;
+            heading.AutoSize = true;
+            heading.BackColor = Theme.Surface;
+            heading.Location = new Point(20, 16);
+            card.Controls.Add(heading);
+
+            _compareOrderCheck = new CheckBox();
+            _compareOrderCheck.Text = "对比时忽略曲目顺序";
+            _compareOrderCheck.Font = Theme.Body;
+            _compareOrderCheck.ForeColor = Theme.Text;
+            _compareOrderCheck.BackColor = Theme.Surface;
+            _compareOrderCheck.AutoSize = true;
+            _compareOrderCheck.Checked = _appSettings == null
+                || !_appSettings.PlaylistCompareOrderSensitive;
+            _compareOrderCheck.Location = new Point(20, 50);
+            _compareOrderCheck.CheckedChanged += delegate
+            {
+                if (_appSettings == null) return;
+                _appSettings.PlaylistCompareOrderSensitive = !_compareOrderCheck.Checked;
+                try { AppSettingsStore.Save(_appSettings); }
+                catch (Exception) { }
+                if (!_watchMode && !_settingsMode && _view == LocalView.Playlists)
+                    RenderList();
+            };
+            card.Controls.Add(_compareOrderCheck);
+
+            Label desc = new Label();
+            desc.Text = "勾选：只要曲目相同就显示绿条；取消：顺序也必须一致。";
+            desc.Font = Theme.Small;
+            desc.ForeColor = Theme.Fg4;
+            desc.AutoSize = true;
+            desc.BackColor = Theme.Surface;
+            desc.Location = new Point(40, 76);
+            card.Controls.Add(desc);
+
+            Label legend = new Label();
+            legend.Text = "绿条表示手表上的同名歌单与本地一致：再同步一次不会有任何变化。";
+            legend.Font = Theme.Small;
+            legend.ForeColor = Theme.Fg4;
+            legend.AutoSize = true;
+            legend.BackColor = Theme.Surface;
+            legend.Location = new Point(20, 116);
+            card.Controls.Add(legend);
+
+            return host;
         }
 
         private Panel BuildFooter()
@@ -779,6 +893,7 @@ namespace GarminMusicManager.App
             footer.Dock = DockStyle.Fill;
             footer.Margin = new Padding(0);
             footer.BackColor = Theme.Surface;
+            _footerPanel = footer;
             footer.Paint += delegate(object sender, PaintEventArgs e)
             {
                 using (Pen pen = new Pen(Theme.Border))
@@ -978,6 +1093,7 @@ namespace GarminMusicManager.App
         private void ShowLocalView(LocalView view)
         {
             _watchMode = false;
+            _settingsMode = false;
             _view = view;
             _detailType = null;
             _detailName = "";
@@ -991,15 +1107,55 @@ namespace GarminMusicManager.App
             if (_groupBox != null) _groupBox.SelectedIndex = 0;
             if (_deviceList != null) _deviceList.Visible = false;
             if (_list != null) _list.Visible = true;
+            if (_settingsPanel != null) _settingsPanel.Visible = false;
             if (_chips != null) _chips.Visible = true;
+            if (_searchPanel != null) _searchPanel.Visible = true;
+            if (_footerPanel != null) _footerPanel.Visible = true;
             if (_importButton != null) _importButton.Visible = true;
             if (_addPlaylistButton != null) _addPlaylistButton.Visible = true;
             if (_deviceDetailButton != null) _deviceDetailButton.Visible = false;
+            if (_navSettings != null) _navSettings.Selected = false;
             SetWatchNavSelected(null);
             SetNavSelected(view);
             if (view == LocalView.Playlists) ReloadWmpPlaylists();
             BuildChips();
             RenderList();
+        }
+
+        private void ShowSettingsView()
+        {
+            _watchMode = false;
+            _settingsMode = true;
+            _detailType = null;
+            _detailName = "";
+            _detailArtist = "";
+            _detailFolder = "";
+            _detailPlaylistPath = "";
+            _search = "";
+            if (_searchBox != null) _searchBox.Text = "";
+            if (_deviceList != null) _deviceList.Visible = false;
+            if (_list != null) _list.Visible = false;
+            if (_settingsPanel != null) _settingsPanel.Visible = true;
+            if (_chips != null) _chips.Visible = false;
+            if (_groupBox != null) _groupBox.Visible = false;
+            if (_searchPanel != null) _searchPanel.Visible = false;
+            if (_footerPanel != null) _footerPanel.Visible = false;
+            if (_backButton != null) _backButton.Visible = false;
+            if (_importPlaylistButton != null) _importPlaylistButton.Visible = false;
+            if (_newPlaylistButton != null) _newPlaylistButton.Visible = false;
+            if (_compareButton != null) _compareButton.Visible = false;
+            if (_removeFolderButton != null) _removeFolderButton.Visible = false;
+            SetLocalNavSelected(false);
+            SetWatchNavSelected(null);
+            if (_navSettings != null) _navSettings.Selected = true;
+            if (_compareOrderCheck != null)
+                _compareOrderCheck.Checked = _appSettings == null
+                    || !_appSettings.PlaylistCompareOrderSensitive;
+            _title.Location = new Point(0, 0);
+            _subtitle.Location = new Point(1, 32);
+            _title.Text = "设置";
+            _subtitle.Text = "歌单对比与同步选项";
+            _countLabel.Text = "";
         }
 
         private void SetNavSelected(LocalView view)
@@ -1014,26 +1170,32 @@ namespace GarminMusicManager.App
 
         private async Task ShowDeviceViewAsync(DeviceView view)
         {
-            if (_deviceBusy) return;
+            if (_deviceBusy && !_deviceAutoReadRunning) return;
             _watchMode = true;
+            _settingsMode = false;
             _deviceView = view;
             _devicePlaylistDetail = null;
             if (_deviceList != null) _deviceList.Visible = true;
             if (_list != null) _list.Visible = false;
+            if (_settingsPanel != null) _settingsPanel.Visible = false;
             if (_chips != null) _chips.Visible = false;
             if (_groupBox != null) _groupBox.Visible = false;
             if (_removeFolderButton != null) _removeFolderButton.Visible = false;
             if (_importPlaylistButton != null) _importPlaylistButton.Visible = false;
             if (_newPlaylistButton != null) _newPlaylistButton.Visible = false;
+            if (_compareButton != null) _compareButton.Visible = false;
             if (_importButton != null) _importButton.Visible = false;
             if (_addPlaylistButton != null) _addPlaylistButton.Visible = false;
             if (_deleteLocalButton != null) _deleteLocalButton.Visible = false;
             if (_deviceDetailButton != null) _deviceDetailButton.Visible = true;
             if (_backButton != null) _backButton.Visible = false;
+            if (_searchPanel != null) _searchPanel.Visible = true;
+            if (_footerPanel != null) _footerPanel.Visible = true;
+            if (_navSettings != null) _navSettings.Selected = false;
             SetLocalNavSelected(false);
             SetWatchNavSelected(view);
 
-            if (_deviceSnapshot == null)
+            if (_deviceSnapshot == null && !_deviceAutoReadRunning)
             {
                 _deviceBusy = true;
                 try
@@ -1052,6 +1214,8 @@ namespace GarminMusicManager.App
                     {
                         _deviceSnapshot = snapshot;
                         _deviceIndex = PlaylistIndex.Build(snapshot.Report.Playlists);
+                        _watchDataAt = DateTime.Now;
+                        _watchCompareNote = "";
                         _watchStatusLabel.Text = (string.IsNullOrEmpty(snapshot.Name)
                             ? "手表" : snapshot.Name) + " · 已连接";
                         _watchStatusLabel.ForeColor = Theme.Green;
@@ -1142,11 +1306,13 @@ namespace GarminMusicManager.App
             {
                 _deviceList.SetColumns("时长", "大小", "引用", 72, 84, 64);
                 _deviceList.ActivateOnClick = false;
-                _deviceList.EmptyTitle = "手表未连接";
-                _deviceList.EmptySubtitle = "插上手表、解锁并关闭 Express 后点「扫描手表」";
+                _deviceList.EmptyTitle = _deviceAutoReadRunning ? "正在读取手表…" : "手表未连接";
+                _deviceList.EmptySubtitle = _deviceAutoReadRunning
+                    ? "读取完成后自动显示"
+                    : "插上手表、解锁并关闭 Express 后点「扫描手表」";
                 _deviceList.SetRows(null);
-                _title.Text = "手表";
-                _subtitle.Text = "未连接";
+                _title.Text = _deviceAutoReadRunning ? "正在读取手表…" : "手表";
+                _subtitle.Text = _deviceAutoReadRunning ? "只读扫描，不会修改手表" : "未连接";
                 _countLabel.Text = "";
                 SetWatchNavSelected(_deviceView);
                 UpdateSelectionSummary();
@@ -1769,6 +1935,201 @@ namespace GarminMusicManager.App
             await ShowDeviceViewAsync(_deviceView);
         }
 
+        private bool IsLocalPlaylistsPage()
+        {
+            return !_watchMode && !_settingsMode && _view == LocalView.Playlists
+                && string.IsNullOrEmpty(_detailType);
+        }
+
+        private void ScheduleDevicePresenceCheck()
+        {
+            if (_deviceChangeTimer == null) return;
+            _deviceChangeTimer.Stop();
+            _deviceChangeTimer.Start();
+        }
+
+        private void SetWatchStatus(string text, Color color)
+        {
+            if (_watchStatusLabel == null) return;
+            _watchStatusLabel.Text = text;
+            _watchStatusLabel.ForeColor = color;
+        }
+
+        private void InvalidateDeviceSnapshot(string note)
+        {
+            _deviceSnapshot = null;
+            _deviceIndex = null;
+            _devicePlaylistDetail = null;
+            _watchDataAt = null;
+            _watchCompareNote = note ?? "";
+        }
+
+        private async Task CheckDevicePresenceAsync()
+        {
+            if (_deviceAutoReadRunning || IsDisposed) return;
+            WpdDeviceInfo device = null;
+            try { device = await Task.Run(new Func<WpdDeviceInfo>(FindGarminDevice)); }
+            catch (Exception) { return; }
+            if (IsDisposed) return;
+            if (device == null)
+            {
+                if (_deviceSnapshot == null) return;
+                await Task.Delay(1500);
+                if (IsDisposed) return;
+                try { device = await Task.Run(new Func<WpdDeviceInfo>(FindGarminDevice)); }
+                catch (Exception) { return; }
+                if (IsDisposed) return;
+                if (device != null)
+                {
+                    SetWatchStatus((string.IsNullOrEmpty(_deviceSnapshot.Name)
+                        ? "手表" : _deviceSnapshot.Name) + " · 已连接", Theme.Green);
+                    return;
+                }
+                InvalidateDeviceSnapshot("手表已断开");
+                SetWatchStatus("手表未连接", Theme.Fg4);
+                if (_watchMode) RenderDeviceView();
+                else if (IsLocalPlaylistsPage()) RenderList();
+                return;
+            }
+            bool sameDevice = _deviceSnapshot != null
+                && string.Equals(device.PnpId, _deviceSnapshot.PnpId,
+                    StringComparison.OrdinalIgnoreCase);
+            if (!sameDevice)
+            {
+                if (_busy || _deviceBusy)
+                {
+                    ScheduleDevicePresenceCheck();
+                    return;
+                }
+                if (_deviceSnapshot != null) InvalidateDeviceSnapshot("正在读取手表…");
+                await BackgroundDeviceReadAsync();
+            }
+            else
+            {
+                SetWatchStatus((string.IsNullOrEmpty(_deviceSnapshot.Name)
+                    ? "手表" : _deviceSnapshot.Name) + " · 已连接", Theme.Green);
+            }
+        }
+
+        private void RestartWatchCompare()
+        {
+            if (_deviceAutoReadRunning)
+            {
+                SetStatus("正在读取手表，请稍候…");
+                return;
+            }
+            if (_busy || _deviceBusy)
+            {
+                SetStatus("正在处理其他任务，请稍候再对比");
+                return;
+            }
+            if (_staleDeviceScan != null && !_staleDeviceScan.IsCompleted)
+            {
+                SetStatus("上一次读取手表仍在后台结束，请稍候再试");
+                return;
+            }
+            InvalidateDeviceSnapshot("正在读取手表…");
+            Task ignored = BackgroundDeviceReadAsync();
+        }
+
+        // 插表后自动读取手表并与本地歌单对比（不弹窗，侧栏显示进度）。
+        private async Task BackgroundDeviceReadAsync()
+        {
+            if (_deviceAutoReadRunning || IsDisposed) return;
+            if (_busy || _deviceBusy) return;
+            if (_staleDeviceScan != null && !_staleDeviceScan.IsCompleted) return;
+            WpdDeviceInfo device = null;
+            try { device = await Task.Run(new Func<WpdDeviceInfo>(FindGarminDevice)); }
+            catch (Exception) { return; }
+            if (IsDisposed) return;
+            if (device == null)
+            {
+                _watchCompareNote = "手表未连接，未对比";
+                SetWatchStatus("手表未连接", Theme.Fg4);
+                if (IsLocalPlaylistsPage()) RenderList();
+                return;
+            }
+            if (_deviceBusy) return;
+            _deviceAutoReadRunning = true;
+            _deviceBusy = true;
+            _watchCompareNote = "正在读取手表…";
+            SetWatchStatus("正在读取手表…", Theme.Fg3);
+            if (IsLocalPlaylistsPage()) RenderList();
+
+            DeviceSnapshot snapshot = null;
+            string error = null;
+            bool timedOut = false;
+            long lastReport = 0;
+            try
+            {
+                Task<DeviceSnapshot> scan = Task.Run(delegate
+                {
+                    return ScanDeviceCore(delegate(int count)
+                    {
+                        long now = Environment.TickCount;
+                        if (now - lastReport < 250) return;
+                        lastReport = now;
+                        try
+                        {
+                            BeginInvoke(new Action(delegate
+                            {
+                                if (!_deviceAutoReadRunning) return;
+                                SetWatchStatus("正在读取手表… " + count, Theme.Fg3);
+                            }));
+                        }
+                        catch (Exception) { }
+                    });
+                });
+                DateTime deadline = DateTime.UtcNow.AddSeconds(DeviceScanTimeoutSeconds);
+                while (!scan.IsCompleted)
+                {
+                    await Task.Delay(200);
+                    if (IsDisposed)
+                    {
+                        TrackStaleDeviceScan(scan);
+                        return;
+                    }
+                    if (DateTime.UtcNow >= deadline)
+                    {
+                        timedOut = true;
+                        break;
+                    }
+                }
+                if (timedOut) TrackStaleDeviceScan(scan);
+                else
+                {
+                    try { snapshot = await scan; }
+                    catch (Exception ex) { error = ex.Message; }
+                }
+            }
+            finally
+            {
+                _deviceAutoReadRunning = false;
+                _deviceBusy = false;
+            }
+            if (IsDisposed) return;
+            if (snapshot != null && snapshot.Report != null)
+            {
+                _deviceSnapshot = snapshot;
+                _deviceIndex = PlaylistIndex.Build(snapshot.Report.Playlists);
+                _watchDataAt = DateTime.Now;
+                _watchCompareNote = "";
+                SetWatchStatus((string.IsNullOrEmpty(snapshot.Name)
+                    ? "手表" : snapshot.Name) + " · 已连接", Theme.Green);
+                if (_deviceStorageBar != null && snapshot.Capacity > 0)
+                    _deviceStorageBar.SetData(snapshot.Capacity, snapshot.FreeSpace,
+                        snapshot.Report.TotalTrackBytes);
+            }
+            else
+            {
+                _watchCompareNote = timedOut ? "读取手表超时"
+                    : "读取手表失败：" + (string.IsNullOrEmpty(error) ? "未知错误" : error);
+                SetWatchStatus("手表 · 读取失败", Theme.Amber);
+            }
+            if (_watchMode) RenderDeviceView();
+            else if (IsLocalPlaylistsPage()) RenderList();
+        }
+
         private static bool PlansMatch(DeletePlan left, DeletePlan right)
         {
             if (left.Mode != right.Mode) return false;
@@ -2142,6 +2503,7 @@ namespace GarminMusicManager.App
                 RenderDeviceView();
                 return;
             }
+            if (_settingsMode) return;
             if (_list == null) return;
             _backButton.Visible = !string.IsNullOrEmpty(_detailType);
             _removeFolderButton.Visible = false;
@@ -2150,6 +2512,9 @@ namespace GarminMusicManager.App
                     && _view == LocalView.Playlists;
             if (_newPlaylistButton != null)
                 _newPlaylistButton.Visible = string.IsNullOrEmpty(_detailType)
+                    && _view == LocalView.Playlists;
+            if (_compareButton != null)
+                _compareButton.Visible = string.IsNullOrEmpty(_detailType)
                     && _view == LocalView.Playlists;
             _groupBox.Visible = _detailType == null && _view == LocalView.Songs;
             if (_chips != null) _chips.Visible = _view != LocalView.Playlists;
@@ -2592,6 +2957,15 @@ namespace GarminMusicManager.App
             _list.SetColumns(PlaylistColumns());
             Dictionary<string, LocalTrack> byPath = TrackLookup();
             List<LibraryListRow> rows = new List<LibraryListRow>();
+            bool compared = _deviceSnapshot != null && _deviceSnapshot.Report != null
+                && _deviceSnapshot.Index != null && _deviceSnapshot.Paths != null;
+            PlaylistSyncContext syncContext = compared
+                ? new PlaylistSyncContext(_deviceSnapshot.Index, _deviceSnapshot.Ledger,
+                    _deviceSnapshot.Paths)
+                : null;
+            bool orderSensitive = _appSettings != null
+                && _appSettings.PlaylistCompareOrderSensitive;
+            int inSync = 0;
             int shown = 0;
             foreach (WplPlaylist playlist in _wmpPlaylists)
             {
@@ -2613,6 +2987,14 @@ namespace GarminMusicManager.App
                 row.CoverColor = ColorFor(playlist.Name);
                 row.Status = summary.StatusText;
                 row.StatusColor = summary.StatusColor;
+                if (compared && summary.Entries > 0 && summary.Missing == 0
+                    && summary.Unindexed == 0 && summary.Tracks.Count > 0
+                    && PlaylistSyncComparer.IsInSync(playlist, summary.Tracks, syncContext,
+                        orderSensitive))
+                {
+                    row.SyncBar = true;
+                    inSync++;
+                }
                 row.Cells = new string[]
                 {
                     playlist.Name,
@@ -2627,7 +3009,16 @@ namespace GarminMusicManager.App
             _list.EmptySubtitle = "在 WMP 里创建歌单，或点「新建歌单…」";
             _list.SetRows(rows);
             _countLabel.Text = shown + " 个歌单";
-            _subtitle.Text = "Windows Media Player 歌单 · 未入库＝文件在但文件夹未加入本地库";
+            string note;
+            if (_deviceAutoReadRunning) note = "正在读取手表以对比…";
+            else if (compared)
+                note = "绿条＝手表已一致 · " + inSync + " 个已同步"
+                    + (_watchDataAt != null
+                        ? " · 手表数据 " + _watchDataAt.Value.ToString("HH:mm") : "");
+            else if (!string.IsNullOrEmpty(_watchCompareNote)) note = _watchCompareNote;
+            else note = "手表未连接，未对比";
+            _subtitle.Text = "Windows Media Player 歌单 · 未入库＝文件在但文件夹未加入本地库 · "
+                + note;
         }
 
         private WplPlaylist LoadPlaylist(string path)
@@ -4486,7 +4877,11 @@ namespace GarminMusicManager.App
 
         private async Task SyncPlaylistToDeviceAsync()
         {
-            if (_busy || _deviceBusy) return;
+            if (_busy || _deviceBusy)
+            {
+                if (_deviceBusy) SetStatus("正在读取手表，请稍候再同步");
+                return;
+            }
             WplPlaylist playlist = null;
             if (_detailType == "playlist")
             {
@@ -4515,6 +4910,11 @@ namespace GarminMusicManager.App
                 + summary.Tracks.Count + " 首";
             if (summary.Unindexed > 0) question += "，跳过未入库 " + summary.Unindexed + " 首";
             if (summary.Missing > 0) question += "，跳过多缺失 " + summary.Missing + " 首";
+            if (summary.Tracks.Count > ImportService.MaxPlaylistEntriesPerFile)
+                question += "；超过 " + ImportService.MaxPlaylistEntriesPerFile
+                    + " 首，会拆成 "
+                    + ((summary.Tracks.Count + ImportService.MaxPlaylistEntriesPerFile - 1)
+                        / ImportService.MaxPlaylistEntriesPerFile) + " 个歌单";
             question += "。手表上同名歌单会被替换（曲目不会被删除）。继续？";
             if (MessageBox.Show(this, question, "同步到手表", MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question) != DialogResult.Yes) return;
@@ -4632,6 +5032,12 @@ namespace GarminMusicManager.App
             {
                 _busy = false;
                 if (_importPlaylistButton != null) _importPlaylistButton.Enabled = true;
+                if (_deviceWriteOccurred)
+                {
+                    _deviceWriteOccurred = false;
+                    InvalidateDeviceSnapshot("正在重新读取手表…");
+                    Task reread = BackgroundDeviceReadAsync();
+                }
                 UpdateSummary();
                 if (!_watchMode) RenderList();
                 UpdateSelectionSummary();
@@ -4640,6 +5046,12 @@ namespace GarminMusicManager.App
 
         private async Task<DeviceSnapshot> ScanDeviceAsync()
         {
+            if (_deviceAutoReadRunning)
+            {
+                MessageBox.Show(this, "正在读取手表，请等读取完成后再试。", "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return null;
+            }
             if (_staleDeviceScan != null && !_staleDeviceScan.IsCompleted)
             {
                 MessageBox.Show(this, "上一次读取手表仍在后台结束，请稍候再试。", "Garmin Music",
@@ -4876,7 +5288,11 @@ namespace GarminMusicManager.App
                             finally { Preflight.ReleaseSingleInstance(); }
                         });
                     }
-                    catch (Exception ex) { error = ex.Message; }
+                    catch (Exception ex)
+                    {
+                        error = ex.Message;
+                        _deviceWriteOccurred = true;
+                    }
                     finally { dialog.Finish(); }
                 };
                 dialog.ShowDialog(this);
@@ -4888,6 +5304,7 @@ namespace GarminMusicManager.App
                 return;
             }
             if (result == null) return;
+            _deviceWriteOccurred = true;
             System.Text.StringBuilder message = new System.Text.StringBuilder();
             message.AppendLine(result.Cancelled ? "导入已取消。" : "导入完成。");
             message.AppendLine("成功 " + result.Succeeded + " · 失败 " + result.Failed
@@ -5099,6 +5516,13 @@ namespace GarminMusicManager.App
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == WM_DEVICECHANGE)
+            {
+                int reason = m.WParam.ToInt32();
+                if (reason == DBT_DEVNODES_CHANGED || reason == DBT_DEVICEARRIVAL
+                    || reason == DBT_DEVICEREMOVECOMPLETE)
+                    ScheduleDevicePresenceCheck();
+            }
             if (m.Msg == WM_NCHITTEST && WindowState == FormWindowState.Normal)
             {
                 int lp = m.LParam.ToInt32();

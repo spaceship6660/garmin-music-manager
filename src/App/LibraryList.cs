@@ -39,6 +39,7 @@ namespace GarminMusicManager.App
         public string[] Cells;
         public string Status;
         public Color StatusColor;
+        public bool SyncBar;
 
         public LibraryListRow()
         {
@@ -384,6 +385,12 @@ namespace GarminMusicManager.App
             {
                 using (SolidBrush brush = new SolidBrush(Theme.Hover))
                     g.FillRectangle(brush, row);
+            }
+
+            if (item.SyncBar)
+            {
+                Rectangle bar = new Rectangle(6, row.Top + (RowHeight - 30) / 2, 3, 30);
+                Theme.FillRound(g, bar, 2, Theme.Green);
             }
 
             Rectangle check = new Rectangle(CheckLeft, row.Top + (RowHeight - 16) / 2, 16, 16);

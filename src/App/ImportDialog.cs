@@ -335,10 +335,15 @@ namespace GarminMusicManager.App
             if (IsSeparateMode())
             {
                 int count = 0;
+                bool split = false;
                 foreach (ImportPlaylistPlan playlist in BuildPlaylists(_plan.Options))
+                {
                     count += playlist.Items.Count;
+                    if (playlist.Items.Count > ImportService.MaxPlaylistEntriesPerFile) split = true;
+                }
                 _playlistHint.Text = "将按文件夹创建歌单：" + FolderNames(4)
-                    + "，共 " + count + " 首";
+                    + "，共 " + count + " 首"
+                    + (split ? "；单个文件夹超过 " + ImportService.MaxPlaylistEntriesPerFile + " 首时会拆成多个歌单" : "");
                 _playlistHint.ForeColor = Theme.Fg3;
                 return;
             }
@@ -350,9 +355,15 @@ namespace GarminMusicManager.App
             }
             else
             {
+                int eligible = _plan.PlaylistEligibleCount;
                 _playlistHint.Text = "歌单《" + name + "》将包含 "
-                    + _plan.PlaylistEligibleCount + " 首：新增 " + newCount
-                    + " · 已在表/跳过 " + existing;
+                    + eligible + " 首：新增 " + newCount
+                    + " · 已在表/跳过 " + existing
+                    + (eligible > ImportService.MaxPlaylistEntriesPerFile
+                        ? "；超过 " + ImportService.MaxPlaylistEntriesPerFile + " 首，会拆成 "
+                            + ((eligible + ImportService.MaxPlaylistEntriesPerFile - 1)
+                                / ImportService.MaxPlaylistEntriesPerFile) + " 个歌单"
+                        : "");
                 _playlistHint.ForeColor = Theme.Fg3;
             }
         }
