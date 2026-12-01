@@ -1142,7 +1142,7 @@ namespace GarminMusicManager.App
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "无法生成删除计划：\n" + ex.Message, "未执行删除",
+                AppDialog.Show(this, "无法生成删除计划：\n" + ex.Message, "未执行删除",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -1471,7 +1471,7 @@ namespace GarminMusicManager.App
             }
             await ScanAsync();
             if (error != null)
-                MessageBox.Show(this, "撤销失败：\n" + error, "未恢复歌单",
+                AppDialog.Show(this, "撤销失败：\n" + error, "未恢复歌单",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 

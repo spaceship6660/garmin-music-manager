@@ -9,7 +9,7 @@ using GarminMusicManager.Core.Library;
 
 namespace GarminMusicManager.App
 {
-    public sealed class ImportDialog : Form
+    public sealed class ImportDialog : AppForm
     {
         private readonly IList<LocalTrack> _tracks;
         private readonly DeviceIndex _device;

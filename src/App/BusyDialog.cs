@@ -6,7 +6,7 @@ using System.Windows.Forms;
 
 namespace GarminMusicManager.App
 {
-    public sealed class BusyDialog : Form
+    public sealed class BusyDialog : AppForm
     {
         private readonly Label _stage;
         private readonly Label _detail;

@@ -6,7 +6,7 @@ using GarminMusicManager.Core.Library;
 
 namespace GarminMusicManager.App
 {
-    public sealed class DeleteLocalDialog : Form
+    public sealed class DeleteLocalDialog : AppForm
     {
         private readonly LocalDeletePlan _plan;
         private readonly RadioButton _recycle;

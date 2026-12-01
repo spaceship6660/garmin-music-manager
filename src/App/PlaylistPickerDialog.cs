@@ -7,7 +7,7 @@ using GarminMusicManager.Core.Library;
 
 namespace GarminMusicManager.App
 {
-    public sealed class PlaylistPickerDialog : Form
+    public sealed class PlaylistPickerDialog : AppForm
     {
         private readonly ListBox _list;
         private readonly UiButton _ok;

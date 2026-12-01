@@ -13,6 +13,7 @@ namespace GarminMusicManager.App
         public string Meta;
         public string Badge;
         public Color BadgeColor;
+        public object Tag;
 
         public InfoRow()
         {
@@ -29,14 +30,62 @@ namespace GarminMusicManager.App
         private const int RowHeight = 54;
         private const int TopPad = 2;
         private const int ScrollReserve = 14;
+        private const int CheckLeft = 8;
+        private const int CheckSize = 16;
 
         private List<InfoRow> _rows = new List<InfoRow>();
+        private readonly HashSet<int> _selected = new HashSet<int>();
         private int _offset;
+        private int _anchor = -1;
+        private int _hover = -1;
+        private bool _selectable;
         private bool _dragScroll;
         private int _dragStartY;
         private int _dragStartOffset;
         private bool _thumbHover;
         private string _emptyText = "暂无记录";
+
+        public bool Selectable
+        {
+            get { return _selectable; }
+            set
+            {
+                if (_selectable == value) return;
+                _selectable = value;
+                if (!value) _selected.Clear();
+                Invalidate();
+            }
+        }
+
+        public int SelectedCount { get { return _selected.Count; } }
+
+        public event EventHandler SelectionChanged;
+
+        public IList<object> SelectedTags
+        {
+            get
+            {
+                List<object> tags = new List<object>();
+                for (int i = 0; i < _rows.Count; i++)
+                    if (_selected.Contains(i)) tags.Add(_rows[i].Tag);
+                return tags;
+            }
+        }
+
+        public void SelectAll()
+        {
+            if (!_selectable || _rows.Count == 0) return;
+            for (int i = 0; i < _rows.Count; i++) _selected.Add(i);
+            RaiseSelectionChanged();
+        }
+
+        public void ClearSelection()
+        {
+            if (_selected.Count == 0) return;
+            _selected.Clear();
+            _anchor = -1;
+            RaiseSelectionChanged();
+        }
 
         public string EmptyText
         {
@@ -56,7 +105,11 @@ namespace GarminMusicManager.App
         public void SetRows(IList<InfoRow> rows)
         {
             _rows = rows == null ? new List<InfoRow>() : new List<InfoRow>(rows);
+            _selected.Clear();
+            _anchor = -1;
+            _hover = -1;
             _offset = 0;
+            RaiseSelectionChanged();
             Invalidate();
         }
 
@@ -126,7 +179,7 @@ namespace GarminMusicManager.App
             {
                 int top = TopPad + i * RowHeight - _offset;
                 Rectangle row = new Rectangle(0, top, Width - ScrollReserve, RowHeight);
-                DrawRow(g, row, _rows[i]);
+                DrawRow(g, i, row);
                 using (Pen line = new Pen(Theme.BorderSoft))
                     g.DrawLine(line, 0, row.Bottom - 1, Width - ScrollReserve, row.Bottom - 1);
             }
@@ -139,25 +192,48 @@ namespace GarminMusicManager.App
             }
         }
 
-        private void DrawRow(Graphics g, Rectangle row, InfoRow info)
+        private void DrawRow(Graphics g, int index, Rectangle row)
         {
+            InfoRow info = _rows[index];
+            bool selected = _selected.Contains(index);
+            bool hover = index == _hover;
+            if (selected)
+            {
+                using (SolidBrush brush = new SolidBrush(Theme.Selection))
+                    g.FillRectangle(brush, row);
+            }
+            else if (hover)
+            {
+                using (SolidBrush brush = new SolidBrush(Theme.Hover))
+                    g.FillRectangle(brush, row);
+            }
+
+            int left = row.Left;
+            if (_selectable)
+            {
+                Rectangle check = new Rectangle(left + CheckLeft,
+                    row.Top + (RowHeight - CheckSize) / 2, CheckSize, CheckSize);
+                DrawCheck(g, check, selected, hover);
+                left += CheckLeft + CheckSize + 10;
+            }
+
             int right = row.Width - 8;
             int metaWidth = info.Meta.Length == 0 ? 0 : TextRenderer.MeasureText(info.Meta, Theme.Micro).Width;
             int badgeWidth = info.Badge.Length == 0 ? 0 : TextRenderer.MeasureText(info.Badge, Theme.Micro).Width + 12;
-            int textWidth = Math.Max(0, right - badgeWidth - metaWidth - 16);
+            int textWidth = Math.Max(0, right - badgeWidth - metaWidth - 16 - (left - row.Left));
 
             TextRenderer.DrawText(g, info.Title, Theme.Body,
-                new Rectangle(row.Left, row.Top + 7, textWidth, 20), Theme.Text,
+                new Rectangle(left, row.Top + 7, textWidth, 20), Theme.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter
                 | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             TextRenderer.DrawText(g, info.Subtitle, Theme.Small,
-                new Rectangle(row.Left, row.Top + 28, textWidth, 18), Theme.Fg3,
+                new Rectangle(left, row.Top + 28, textWidth, 18), Theme.Fg3,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter
                 | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
 
             if (badgeWidth > 0)
             {
-                Rectangle pill = new Rectangle(row.Left + textWidth + 8, row.Top + 7, badgeWidth, 18);
+                Rectangle pill = new Rectangle(left + textWidth + 8, row.Top + 7, badgeWidth, 18);
                 Theme.FillRound(g, pill, 9, Theme.Subtle);
                 Theme.DrawRound(g, pill, 9, Theme.Border, 1f);
                 TextRenderer.DrawText(g, info.Badge, Theme.Micro,
@@ -170,6 +246,46 @@ namespace GarminMusicManager.App
                     new Rectangle(row.Left + row.Width - metaWidth - 8, row.Top + 30, metaWidth, 16),
                     Theme.Fg4, TextFormatFlags.Right | TextFormatFlags.VerticalCenter
                     | TextFormatFlags.NoPrefix);
+        }
+
+        private static void DrawCheck(Graphics g, Rectangle bounds, bool selected, bool hover)
+        {
+            if (selected)
+            {
+                using (SolidBrush brush = new SolidBrush(Theme.Accent))
+                    g.FillEllipse(brush, bounds);
+                using (Pen check = new Pen(Color.White, 1.8f))
+                {
+                    check.StartCap = LineCap.Round;
+                    check.EndCap = LineCap.Round;
+                    g.DrawLine(check, bounds.Left + 4, bounds.Top + 8,
+                        bounds.Left + 7, bounds.Top + 11);
+                    g.DrawLine(check, bounds.Left + 7, bounds.Top + 11,
+                        bounds.Left + 12, bounds.Top + 5);
+                }
+            }
+            else
+            {
+                using (SolidBrush brush = new SolidBrush(Theme.Surface))
+                    g.FillEllipse(brush, bounds);
+                using (Pen ring = new Pen(hover ? Theme.Fg4 : Theme.BorderStrong, 1.2f))
+                    g.DrawEllipse(ring, bounds.Left + 0.5f, bounds.Top + 0.5f,
+                        bounds.Width - 1, bounds.Height - 1);
+            }
+        }
+
+        private void RaiseSelectionChanged()
+        {
+            EventHandler handler = SelectionChanged;
+            if (handler != null) handler(this, EventArgs.Empty);
+            Invalidate();
+        }
+
+        private int RowIndexAt(int y)
+        {
+            int index = (y + _offset - TopPad) / RowHeight;
+            if (index < 0 || index >= _rows.Count) return -1;
+            return index;
         }
 
         protected override void OnResize(EventArgs e)
@@ -187,11 +303,14 @@ namespace GarminMusicManager.App
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (_thumbHover)
+            bool changed = _thumbHover;
+            _thumbHover = false;
+            if (_hover >= 0)
             {
-                _thumbHover = false;
-                Invalidate();
+                _hover = -1;
+                changed = true;
             }
+            if (changed) Invalidate();
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -208,7 +327,31 @@ namespace GarminMusicManager.App
                 _dragStartOffset = _offset;
                 Capture = true;
                 Invalidate();
+                return;
             }
+            if (!_selectable) return;
+            int index = RowIndexAt(e.Y);
+            if (index < 0) return;
+            bool control = (ModifierKeys & Keys.Control) == Keys.Control;
+            bool shift = (ModifierKeys & Keys.Shift) == Keys.Shift;
+            if (shift && _anchor >= 0)
+            {
+                int low = Math.Min(_anchor, index);
+                int high = Math.Max(_anchor, index);
+                if (!control) _selected.Clear();
+                for (int i = low; i <= high; i++) _selected.Add(i);
+            }
+            else if (_selected.Contains(index))
+            {
+                _selected.Remove(index);
+                _anchor = index;
+            }
+            else
+            {
+                _selected.Add(index);
+                _anchor = index;
+            }
+            RaiseSelectionChanged();
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -225,9 +368,11 @@ namespace GarminMusicManager.App
             Rectangle thumbHit = ThumbRect();
             thumbHit.Inflate(4, 2);
             bool thumb = NeedScroll && thumbHit.Contains(e.Location);
-            if (thumb != _thumbHover)
+            int hover = _selectable && !thumb ? RowIndexAt(e.Y) : -1;
+            if (thumb != _thumbHover || hover != _hover)
             {
                 _thumbHover = thumb;
+                _hover = hover;
                 Invalidate();
             }
         }
@@ -253,7 +398,8 @@ namespace GarminMusicManager.App
         {
             Keys key = keyData & Keys.KeyCode;
             if (key == Keys.Up || key == Keys.Down || key == Keys.PageUp
-                || key == Keys.PageDown || key == Keys.Home || key == Keys.End)
+                || key == Keys.PageDown || key == Keys.Home || key == Keys.End
+                || key == Keys.Space)
                 return true;
             return base.IsInputKey(keyData);
         }
@@ -261,6 +407,20 @@ namespace GarminMusicManager.App
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
+            if (_selectable && e.Control && e.KeyCode == Keys.A)
+            {
+                SelectAll();
+                e.Handled = true;
+                return;
+            }
+            if (_selectable && e.KeyCode == Keys.Space && _hover >= 0)
+            {
+                if (!_selected.Remove(_hover)) _selected.Add(_hover);
+                _anchor = _hover;
+                RaiseSelectionChanged();
+                e.Handled = true;
+                return;
+            }
             switch (e.KeyCode)
             {
                 case Keys.Up: SetOffset(_offset - RowHeight); break;

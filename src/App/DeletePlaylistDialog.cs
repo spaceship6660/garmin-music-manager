@@ -7,7 +7,7 @@ using GarminMusicManager.Core.Services;
 
 namespace GarminMusicManager.App
 {
-    public sealed class DeletePlaylistDialog : Form
+    public sealed class DeletePlaylistDialog : AppForm
     {
         private DeleteMode _selectedMode = DeleteMode.PlaylistOnly;
         private readonly ModeOption _optionPlaylist;

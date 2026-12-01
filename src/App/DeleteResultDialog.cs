@@ -6,7 +6,7 @@ using System.Windows.Forms;
 
 namespace GarminMusicManager.App
 {
-    public sealed class DeleteResultDialog : Form
+    public sealed class DeleteResultDialog : AppForm
     {
         public bool UndoRequested { get; private set; }
 

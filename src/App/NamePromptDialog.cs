@@ -5,7 +5,7 @@ using System.Windows.Forms;
 
 namespace GarminMusicManager.App
 {
-    public sealed class NamePromptDialog : Form
+    public sealed class NamePromptDialog : AppForm
     {
         private readonly TextBox _box;
         private readonly UiButton _ok;

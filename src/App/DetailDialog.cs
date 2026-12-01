@@ -7,12 +7,16 @@ using System.Windows.Forms;
 
 namespace GarminMusicManager.App
 {
-    public sealed class DetailDialog : Form
+    public sealed class DetailDialog : AppForm
     {
         private UiButton _deleteButton;
+        private UiButton _selectAllButton;
         private Label _note;
+        private InfoList _list;
+        private bool _trackSelection;
 
         public bool DeleteRequested { get; private set; }
+        public IList<object> SelectedTags { get; private set; }
 
         [DllImport("user32.dll")]
         private static extern bool ReleaseCapture();
@@ -147,6 +151,7 @@ namespace GarminMusicManager.App
             list.EmptyText = "没有相关记录";
             listCard.Controls.Add(list);
             listCard.Resize += delegate { list.Invalidate(); };
+            _list = list;
 
             Label note = new Label();
             note.Text = "只读预览 · 此窗口不会修改手表内容";
@@ -171,10 +176,29 @@ namespace GarminMusicManager.App
             _deleteButton.Visible = false;
             _deleteButton.Click += delegate
             {
+                if (_trackSelection)
+                {
+                    IList<object> tags = _list.SelectedTags;
+                    if (tags.Count == 0) return;
+                    SelectedTags = tags;
+                }
                 DeleteRequested = true;
                 Close();
             };
             Controls.Add(_deleteButton);
+
+            _selectAllButton = new UiButton();
+            _selectAllButton.Text = "全选";
+            _selectAllButton.Width = 64;
+            _selectAllButton.Height = 32;
+            _selectAllButton.Ghost = true;
+            _selectAllButton.ForeColor = Theme.Fg3;
+            _selectAllButton.HoverColor = Theme.Selection;
+            _selectAllButton.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            _selectAllButton.Location = new Point(ClientSize.Width - 172, ClientSize.Height - 40);
+            _selectAllButton.Visible = false;
+            _selectAllButton.Click += delegate { _list.SelectAll(); };
+            Controls.Add(_selectAllButton);
 
             UiButton closeButton = new UiButton();
             closeButton.Text = "关闭";
@@ -208,6 +232,10 @@ namespace GarminMusicManager.App
 
         public void EnableDelete(string text, string note)
         {
+            _trackSelection = false;
+            _list.Selectable = false;
+            if (_selectAllButton != null) _selectAllButton.Visible = false;
+            _deleteButton.Enabled = true;
             _deleteButton.Text = string.IsNullOrEmpty(text) ? "删除…" : text;
             int textWidth = TextRenderer.MeasureText(_deleteButton.Text, Theme.Small).Width;
             _deleteButton.Width = Math.Max(96, textWidth + 28);
@@ -216,6 +244,30 @@ namespace GarminMusicManager.App
             _deleteButton.Visible = true;
             _deleteButton.BringToFront();
             if (!string.IsNullOrEmpty(note)) _note.Text = note;
+        }
+
+        public void EnableTrackSelection(string text, string note)
+        {
+            _trackSelection = true;
+            _list.Selectable = true;
+            _deleteButton.Text = string.IsNullOrEmpty(text) ? "删除选中…" : text;
+            int textWidth = TextRenderer.MeasureText(_deleteButton.Text, Theme.Small).Width;
+            _deleteButton.Width = Math.Max(96, textWidth + 28);
+            _deleteButton.Location = new Point(
+                ClientSize.Width - 108 - _deleteButton.Width, ClientSize.Height - 40);
+            _deleteButton.Visible = true;
+            _deleteButton.Enabled = false;
+            _deleteButton.BringToFront();
+            _selectAllButton.Location = new Point(
+                _deleteButton.Left - 8 - _selectAllButton.Width, ClientSize.Height - 40);
+            _selectAllButton.Visible = true;
+            _selectAllButton.BringToFront();
+            if (!string.IsNullOrEmpty(note)) _note.Text = note;
+            _list.SelectionChanged += delegate
+            {
+                _deleteButton.Enabled = _list.SelectedCount > 0;
+            };
+            _list.Focus();
         }
 
         private void UpdateRegion()
