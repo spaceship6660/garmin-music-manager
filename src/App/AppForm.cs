@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -9,8 +10,11 @@ namespace GarminMusicManager.App
 {
     public class AppForm : Form
     {
-        private Control _backdrop;
-        private Bitmap _backdropImage;
+        private static readonly Dictionary<Form, BackdropState> Backdrops =
+            new Dictionary<Form, BackdropState>();
+
+        private Form _backdropOwner;
+        private bool _backdropHeld;
 
         [DllImport("user32.dll")]
         private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint flags);
@@ -30,31 +34,74 @@ namespace GarminMusicManager.App
         private void ShowBackdrop()
         {
             Form owner = Owner as Form;
-            if (owner == null || owner.IsDisposed) return;
-            Size size = owner.ClientSize;
-            if (size.Width <= 0 || size.Height <= 0) return;
-            try
+            if (owner == null || owner.IsDisposed || !owner.IsHandleCreated) return;
+            BackdropState state;
+            if (Backdrops.TryGetValue(owner, out state)
+                && state.Overlay != null && !state.Overlay.IsDisposed
+                && state.Overlay.Parent == owner)
             {
-                Bitmap shot = CaptureOwner(owner);
-                Bitmap blurred = Blur(shot);
-                shot.Dispose();
-                BackdropControl overlay = new BackdropControl();
-                overlay.Snapshot = blurred;
-                overlay.Bounds = new Rectangle(0, 0, size.Width, size.Height);
-                overlay.Anchor = AnchorStyles.Top | AnchorStyles.Bottom
-                    | AnchorStyles.Left | AnchorStyles.Right;
-                owner.Controls.Add(overlay);
-                overlay.BringToFront();
-                _backdrop = overlay;
-                _backdropImage = blurred;
+                state.Count++;
             }
-            catch { }
+            else
+            {
+                if (state != null)
+                {
+                    RemoveOverlay(owner, state);
+                    Backdrops.Remove(owner);
+                }
+                RemoveStaleOverlays(owner);
+                Size size = owner.ClientSize;
+                if (size.Width <= 0 || size.Height <= 0) return;
+                try
+                {
+                    owner.Invalidate(true);
+                    owner.Update();
+                    Bitmap shot = CaptureOwner(owner);
+                    Bitmap blurred = Blur(shot);
+                    shot.Dispose();
+                    BackdropControl overlay = new BackdropControl();
+                    overlay.Snapshot = blurred;
+                    overlay.Bounds = new Rectangle(0, 0, size.Width, size.Height);
+                    overlay.Anchor = AnchorStyles.Top | AnchorStyles.Bottom
+                        | AnchorStyles.Left | AnchorStyles.Right;
+                    owner.Controls.Add(overlay);
+                    overlay.BringToFront();
+                    state = new BackdropState();
+                    state.Overlay = overlay;
+                    state.Image = blurred;
+                    state.Count = 1;
+                    Backdrops[owner] = state;
+                }
+                catch { return; }
+            }
+            _backdropOwner = owner;
+            _backdropHeld = true;
         }
 
         private void HideBackdrop()
         {
-            Control overlay = _backdrop;
-            _backdrop = null;
+            if (!_backdropHeld || _backdropOwner == null) return;
+            Form owner = _backdropOwner;
+            _backdropHeld = false;
+            _backdropOwner = null;
+            BackdropState state;
+            if (!Backdrops.TryGetValue(owner, out state)) return;
+            state.Count--;
+            if (state.Count > 0) return;
+            Backdrops.Remove(owner);
+            RemoveOverlay(owner, state);
+            if (owner.IsDisposed) return;
+            try
+            {
+                owner.Invalidate(true);
+                owner.Update();
+            }
+            catch { }
+        }
+
+        private static void RemoveOverlay(Form owner, BackdropState state)
+        {
+            BackdropControl overlay = state.Overlay;
             if (overlay != null)
             {
                 try
@@ -64,10 +111,22 @@ namespace GarminMusicManager.App
                 catch { }
                 overlay.Dispose();
             }
-            if (_backdropImage != null)
+            if (state.Image != null)
             {
-                _backdropImage.Dispose();
-                _backdropImage = null;
+                state.Image.Dispose();
+                state.Image = null;
+            }
+        }
+
+        private static void RemoveStaleOverlays(Form owner)
+        {
+            List<Control> stale = new List<Control>();
+            foreach (Control control in owner.Controls)
+                if (control is BackdropControl) stale.Add(control);
+            foreach (Control control in stale)
+            {
+                owner.Controls.Remove(control);
+                control.Dispose();
             }
         }
 
@@ -121,6 +180,13 @@ namespace GarminMusicManager.App
                 }
             }
             return result;
+        }
+
+        private sealed class BackdropState
+        {
+            public BackdropControl Overlay;
+            public Bitmap Image;
+            public int Count;
         }
 
         private sealed class BackdropControl : Control
