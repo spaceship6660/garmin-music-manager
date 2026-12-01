@@ -70,6 +70,9 @@ namespace GarminMusicManager.App
         private UiButton _deletePlaylistButton;
         private UiButton _undoDeleteButton;
         private UiButton _deviceTracksDeleteButton;
+        private UiButton _ignoreDuplicatesButton;
+        private UiButton _ignoredDuplicatesButton;
+        private bool _showIgnoredDuplicates;
         private UiButton _folderRemoveButton;
         private UiButton _clearSelectionButton;
         private Label _selectionLabel;
@@ -758,6 +761,30 @@ namespace GarminMusicManager.App
             };
             toolbar.Controls.Add(_countLabel);
 
+            _ignoredDuplicatesButton = new UiButton();
+            _ignoredDuplicatesButton.Text = "显示已忽略";
+            _ignoredDuplicatesButton.Ghost = true;
+            _ignoredDuplicatesButton.Width = 124;
+            _ignoredDuplicatesButton.Height = 24;
+            _ignoredDuplicatesButton.Font = Theme.Small;
+            _ignoredDuplicatesButton.ForeColor = Theme.Fg2;
+            _ignoredDuplicatesButton.HoverColor = Theme.Selection;
+            _ignoredDuplicatesButton.Visible = false;
+            _ignoredDuplicatesButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _ignoredDuplicatesButton.Location = new Point(
+                Math.Max(0, toolbar.Width - 354), 1);
+            _ignoredDuplicatesButton.Click += delegate
+            {
+                _showIgnoredDuplicates = !_showIgnoredDuplicates;
+                RenderDeviceView();
+            };
+            toolbar.Controls.Add(_ignoredDuplicatesButton);
+            toolbar.Resize += delegate
+            {
+                _ignoredDuplicatesButton.Location = new Point(
+                    Math.Max(0, toolbar.Width - 354), 1);
+            };
+
             BuildChips();
             return toolbar;
         }
@@ -977,6 +1004,17 @@ namespace GarminMusicManager.App
             };
             actions.Controls.Add(_deviceDetailButton);
 
+            _ignoreDuplicatesButton = new UiButton();
+            _ignoreDuplicatesButton.Text = "忽略选中";
+            _ignoreDuplicatesButton.Ghost = true;
+            _ignoreDuplicatesButton.Width = 96;
+            _ignoreDuplicatesButton.Height = 32;
+            _ignoreDuplicatesButton.Visible = false;
+            _ignoreDuplicatesButton.ForeColor = Theme.Fg2;
+            _ignoreDuplicatesButton.HoverColor = Theme.Selection;
+            _ignoreDuplicatesButton.Click += delegate { IgnoreSelectedDuplicateGroups(); };
+            actions.Controls.Add(_ignoreDuplicatesButton);
+
             _deletePlaylistButton = new UiButton();
             _deletePlaylistButton.Text = "删除歌单…";
             _deletePlaylistButton.Ghost = true;
@@ -1114,6 +1152,8 @@ namespace GarminMusicManager.App
             if (_importButton != null) _importButton.Visible = true;
             if (_addPlaylistButton != null) _addPlaylistButton.Visible = true;
             if (_deviceDetailButton != null) _deviceDetailButton.Visible = false;
+            if (_ignoreDuplicatesButton != null) _ignoreDuplicatesButton.Visible = false;
+            if (_ignoredDuplicatesButton != null) _ignoredDuplicatesButton.Visible = false;
             if (_navSettings != null) _navSettings.Selected = false;
             SetWatchNavSelected(null);
             SetNavSelected(view);
@@ -1145,6 +1185,8 @@ namespace GarminMusicManager.App
             if (_newPlaylistButton != null) _newPlaylistButton.Visible = false;
             if (_compareButton != null) _compareButton.Visible = false;
             if (_removeFolderButton != null) _removeFolderButton.Visible = false;
+            if (_ignoreDuplicatesButton != null) _ignoreDuplicatesButton.Visible = false;
+            if (_ignoredDuplicatesButton != null) _ignoredDuplicatesButton.Visible = false;
             SetLocalNavSelected(false);
             SetWatchNavSelected(null);
             if (_navSettings != null) _navSettings.Selected = true;
@@ -1188,6 +1230,8 @@ namespace GarminMusicManager.App
             if (_addPlaylistButton != null) _addPlaylistButton.Visible = false;
             if (_deleteLocalButton != null) _deleteLocalButton.Visible = false;
             if (_deviceDetailButton != null) _deviceDetailButton.Visible = true;
+            if (_ignoreDuplicatesButton != null) _ignoreDuplicatesButton.Visible = false;
+            if (_ignoredDuplicatesButton != null) _ignoredDuplicatesButton.Visible = false;
             if (_backButton != null) _backButton.Visible = false;
             if (_searchPanel != null) _searchPanel.Visible = true;
             if (_footerPanel != null) _footerPanel.Visible = true;
@@ -1302,6 +1346,7 @@ namespace GarminMusicManager.App
             if (_backButton != null) _backButton.Visible = false;
             _title.Location = new Point(0, 0);
             _subtitle.Location = new Point(1, 32);
+            if (_ignoredDuplicatesButton != null) _ignoredDuplicatesButton.Visible = false;
             if (_deviceSnapshot == null || _deviceSnapshot.Report == null)
             {
                 _deviceList.SetColumns("时长", "大小", "引用", 72, 84, 64);
@@ -1369,13 +1414,39 @@ namespace GarminMusicManager.App
             {
                 _deviceList.SetColumns("组内", "可省", "状态", 68, 88, 84);
                 _deviceList.ActivateOnClick = false;
+                HashSet<string> ignoredSet = IgnoredSignatureSet();
+                int ignoredCount = 0;
                 foreach (DuplicateGroup group in report.Duplicates)
-                    if (MatchDeviceDuplicate(group)) rows.Add(MakeDeviceDuplicateRow(group));
+                {
+                    bool ignored = ignoredSet.Contains(DuplicateFinder.Signature(group));
+                    if (ignored) ignoredCount++;
+                    if (ignored && !_showIgnoredDuplicates) continue;
+                    if (MatchDeviceDuplicate(group))
+                        rows.Add(MakeDeviceDuplicateRow(group, ignored));
+                }
+                if (ignoredCount == 0) _showIgnoredDuplicates = false;
                 _title.Text = "重复曲目";
-                _subtitle.Text = "手表 · 按大小/时长匹配，勾选后可删除任意成员";
-                _deviceList.EmptyTitle = "没有重复组";
-                _deviceList.EmptySubtitle = "当前手表没有疑似重复";
-                _countLabel.Text = rows.Count + " 组";
+                _subtitle.Text = "手表 · 按大小/时长匹配，勾选后可删除或忽略";
+                if (ignoredCount > 0 && rows.Count == 0 && _search.Length == 0)
+                {
+                    _deviceList.EmptyTitle = "重复组都已忽略";
+                    _deviceList.EmptySubtitle = "点右上角「显示已忽略」查看并恢复";
+                }
+                else
+                {
+                    _deviceList.EmptyTitle = "没有重复组";
+                    _deviceList.EmptySubtitle = _search.Length > 0
+                        ? "换个关键词再试试" : "当前手表没有疑似重复";
+                }
+                _countLabel.Text = _showIgnoredDuplicates
+                    ? rows.Count + " 组 · 含 " + ignoredCount + " 已忽略"
+                    : rows.Count + " 组";
+                if (_ignoredDuplicatesButton != null)
+                {
+                    _ignoredDuplicatesButton.Visible = ignoredCount > 0;
+                    _ignoredDuplicatesButton.Text = _showIgnoredDuplicates
+                        ? "隐藏已忽略" : "显示已忽略 (" + ignoredCount + ")";
+                }
             }
             _deviceList.SetRows(rows);
             _deviceList.ScrollToTop();
@@ -1448,7 +1519,7 @@ namespace GarminMusicManager.App
             return row;
         }
 
-        private ListRow MakeDeviceDuplicateRow(DuplicateGroup group)
+        private ListRow MakeDeviceDuplicateRow(DuplicateGroup group, bool ignored)
         {
             ListRow row = new ListRow();
             row.Tag = group;
@@ -1460,9 +1531,124 @@ namespace GarminMusicManager.App
             foreach (TrackInfo candidate in group.Candidates) savings += (long)candidate.Size;
             row.Col1 = group.Tracks.Count + " 首";
             row.Col2 = Theme.FormatBytes(savings);
-            row.Col3 = group.Verified ? "已确认" : "疑似重复";
-            row.Col3Color = group.Verified ? Theme.Green : Theme.Amber;
+            if (ignored)
+            {
+                row.Col3 = "已忽略";
+                row.Col3Color = Theme.Fg4;
+            }
+            else
+            {
+                row.Col3 = group.Verified ? "已确认" : "疑似重复";
+                row.Col3Color = group.Verified ? Theme.Green : Theme.Amber;
+            }
             return row;
+        }
+
+        private HashSet<string> IgnoredSignatureSet()
+        {
+            HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (_appSettings == null || _appSettings.IgnoredDuplicateGroups == null)
+                return set;
+            foreach (string signature in _appSettings.IgnoredDuplicateGroups)
+                if (!string.IsNullOrEmpty(signature)) set.Add(signature);
+            return set;
+        }
+
+        private bool AllSelectedDuplicateGroupsIgnored()
+        {
+            if (_deviceList == null || _deviceSnapshot == null
+                || _deviceSnapshot.Report == null) return false;
+            HashSet<string> ignored = IgnoredSignatureSet();
+            bool any = false;
+            foreach (ListRow row in _deviceList.SelectedItems)
+            {
+                DuplicateGroup group = row.Tag as DuplicateGroup;
+                if (group == null) continue;
+                any = true;
+                if (!ignored.Contains(DuplicateFinder.Signature(group))) return false;
+            }
+            return any;
+        }
+
+        private void IgnoreSelectedDuplicateGroups()
+        {
+            if (_busy || _deviceBusy || _deviceList == null
+                || _deviceSnapshot == null || _deviceSnapshot.Report == null) return;
+            List<DuplicateGroup> selected = new List<DuplicateGroup>();
+            foreach (ListRow row in _deviceList.SelectedItems)
+            {
+                DuplicateGroup group = row.Tag as DuplicateGroup;
+                if (group != null) selected.Add(group);
+            }
+            if (selected.Count == 0) return;
+            if (_appSettings.IgnoredDuplicateGroups == null)
+                _appSettings.IgnoredDuplicateGroups = new List<string>();
+            List<string> previous = new List<string>(_appSettings.IgnoredDuplicateGroups);
+            HashSet<string> current = new HashSet<string>(previous,
+                StringComparer.OrdinalIgnoreCase);
+            bool allIgnored = true;
+            foreach (DuplicateGroup group in selected)
+            {
+                if (!current.Contains(DuplicateFinder.Signature(group)))
+                {
+                    allIgnored = false;
+                    break;
+                }
+            }
+
+            List<string> next = new List<string>(previous);
+            int changed = 0;
+            if (allIgnored)
+            {
+                foreach (DuplicateGroup group in selected)
+                {
+                    string signature = DuplicateFinder.Signature(group);
+                    for (int i = next.Count - 1; i >= 0; i--)
+                    {
+                        if (string.Equals(next[i], signature,
+                            StringComparison.OrdinalIgnoreCase))
+                        {
+                            next.RemoveAt(i);
+                            changed++;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                HashSet<string> existing = new HashSet<string>(next,
+                    StringComparer.OrdinalIgnoreCase);
+                foreach (DuplicateGroup group in selected)
+                {
+                    string signature = DuplicateFinder.Signature(group);
+                    if (string.IsNullOrEmpty(signature) || !existing.Add(signature))
+                        continue;
+                    next.Add(signature);
+                    changed++;
+                }
+            }
+            if (changed == 0)
+            {
+                RenderDeviceView();
+                return;
+            }
+
+            _appSettings.IgnoredDuplicateGroups = next;
+            try
+            {
+                AppSettingsStore.Save(_appSettings);
+            }
+            catch (Exception ex)
+            {
+                _appSettings.IgnoredDuplicateGroups = previous;
+                AppDialog.Show(this, "保存忽略列表失败：\n" + ex.Message, "Garmin Music",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            SetStatus(allIgnored
+                ? "已取消忽略 " + changed + " 组重复曲目"
+                : "已忽略 " + changed + " 组重复曲目", Theme.Fg3);
+            RenderDeviceView();
         }
 
         private async void OpenDeviceDetail(object tag)
@@ -3830,6 +4016,17 @@ namespace GarminMusicManager.App
                     _deviceTracksDeleteButton.Text = playlistDetailView
                         ? "删除歌曲…" : "删除曲目…";
                 }
+                if (_ignoreDuplicatesButton != null)
+                {
+                    bool duplicateView = !playlistDetailView
+                        && _deviceView == DeviceView.Duplicates;
+                    bool show = duplicateView && deviceCount > 0
+                        && _deviceSnapshot != null;
+                    _ignoreDuplicatesButton.Visible = show;
+                    _ignoreDuplicatesButton.Enabled = show && !_busy && !_deviceBusy;
+                    _ignoreDuplicatesButton.Text = AllSelectedDuplicateGroupsIgnored()
+                        ? "取消忽略" : "忽略选中";
+                }
                 if (_syncPlaylistButton != null) _syncPlaylistButton.Visible = false;
                 if (_playlistRemoveButton != null) _playlistRemoveButton.Visible = false;
                 if (_playlistIndexButton != null) _playlistIndexButton.Visible = false;
@@ -3840,6 +4037,8 @@ namespace GarminMusicManager.App
             if (_deletePlaylistButton != null) _deletePlaylistButton.Visible = false;
             if (_undoDeleteButton != null) _undoDeleteButton.Visible = false;
             if (_deviceTracksDeleteButton != null) _deviceTracksDeleteButton.Visible = false;
+            if (_ignoreDuplicatesButton != null) _ignoreDuplicatesButton.Visible = false;
+            if (_ignoredDuplicatesButton != null) _ignoredDuplicatesButton.Visible = false;
             if (_syncPlaylistButton != null) _syncPlaylistButton.Visible = false;
             if (_playlistRemoveButton != null) _playlistRemoveButton.Visible = false;
             if (_playlistIndexButton != null) _playlistIndexButton.Visible = false;

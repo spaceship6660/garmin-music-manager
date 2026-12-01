@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
 using GarminMusicManager.Core.Wpd;
 
 namespace GarminMusicManager.Core
@@ -41,6 +42,21 @@ namespace GarminMusicManager.Core
                 groups.Add(g);
             }
             return groups;
+        }
+
+        public static string Signature(DuplicateGroup group)
+        {
+            if (group == null) return "";
+            List<string> parts = new List<string>();
+            foreach (TrackInfo track in group.Tracks)
+            {
+                if (track == null) continue;
+                parts.Add(DevicePaths.Normalize(track.Path) + "|"
+                    + track.Size.ToString() + "|" + track.DurationTicks.ToString());
+            }
+            parts.Sort(StringComparer.OrdinalIgnoreCase);
+            if (parts.Count == 0) return "";
+            return Hash(Encoding.UTF8.GetBytes(string.Join("\n", parts.ToArray())));
         }
 
         public static void VerifyCandidates(IEnumerable<DuplicateGroup> groups, IWpdSession session)

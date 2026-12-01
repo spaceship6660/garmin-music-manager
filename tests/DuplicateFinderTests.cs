@@ -78,5 +78,39 @@ namespace GarminMusicManager.Tests
             Check.Equal(0, groups[0].Candidates.Count, "hash mismatch must remove candidate");
             Check.True(!groups[0].Verified, "not verified");
         }
+
+        [Test]
+        public static void SignatureIsOrderIndependent()
+        {
+            DuplicateGroup left = new DuplicateGroup();
+            left.Tracks.Add(T("1", "Music\\a\\x.mp3", 100, 10));
+            left.Tracks.Add(T("2", "Music\\b\\x.mp3", 100, 10));
+            DuplicateGroup right = new DuplicateGroup();
+            right.Tracks.Add(T("2", "Music\\b\\x.mp3", 100, 10));
+            right.Tracks.Add(T("1", "Music\\a\\x.mp3", 100, 10));
+            Check.True(DuplicateFinder.Signature(left) == DuplicateFinder.Signature(right),
+                "track order must not change signature");
+        }
+
+        [Test]
+        public static void SignatureChangesWithTrackIdentity()
+        {
+            DuplicateGroup original = new DuplicateGroup();
+            original.Tracks.Add(T("1", "Music\\a\\x.mp3", 100, 10));
+            original.Tracks.Add(T("2", "Music\\b\\x.mp3", 100, 10));
+            DuplicateGroup differentPath = new DuplicateGroup();
+            differentPath.Tracks.Add(T("1", "Music\\a\\x.mp3", 100, 10));
+            differentPath.Tracks.Add(T("2", "Music\\c\\x.mp3", 100, 10));
+            DuplicateGroup differentSize = new DuplicateGroup();
+            differentSize.Tracks.Add(T("1", "Music\\a\\x.mp3", 100, 10));
+            differentSize.Tracks.Add(T("2", "Music\\b\\x.mp3", 101, 10));
+            DuplicateGroup differentDuration = new DuplicateGroup();
+            differentDuration.Tracks.Add(T("1", "Music\\a\\x.mp3", 100, 10));
+            differentDuration.Tracks.Add(T("2", "Music\\b\\x.mp3", 100, 11));
+            string expected = DuplicateFinder.Signature(original);
+            Check.True(expected != DuplicateFinder.Signature(differentPath), "path");
+            Check.True(expected != DuplicateFinder.Signature(differentSize), "size");
+            Check.True(expected != DuplicateFinder.Signature(differentDuration), "duration");
+        }
     }
 }

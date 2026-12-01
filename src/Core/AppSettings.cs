@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -8,10 +9,12 @@ namespace GarminMusicManager.Core
     public sealed class AppSettings
     {
         public bool PlaylistCompareOrderSensitive { get; set; }
+        public List<string> IgnoredDuplicateGroups { get; set; }
 
         public AppSettings()
         {
             PlaylistCompareOrderSensitive = false;
+            IgnoredDuplicateGroups = new List<string>();
         }
     }
 

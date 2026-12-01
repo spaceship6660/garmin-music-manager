@@ -325,9 +325,12 @@ namespace GarminMusicManager.Tests
             {
                 AppSettings settings = new AppSettings();
                 settings.PlaylistCompareOrderSensitive = true;
+                settings.IgnoredDuplicateGroups.Add("signature-a");
+                settings.IgnoredDuplicateGroups.Add("signature-b");
                 AppSettingsStore.SaveTo(path, settings);
                 AppSettings loaded = AppSettingsStore.LoadFrom(path);
                 Check.True(loaded.PlaylistCompareOrderSensitive, "order setting");
+                Check.Equal(2, loaded.IgnoredDuplicateGroups.Count, "ignored groups");
                 File.WriteAllText(path, "{broken");
                 Check.True(!AppSettingsStore.LoadFrom(path).PlaylistCompareOrderSensitive,
                     "broken json falls back");
