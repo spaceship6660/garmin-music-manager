@@ -51,11 +51,25 @@ namespace GarminMusicManager.Core.Library
 
             Dictionary<string, LocalTrack> byPath =
                 new Dictionary<string, LocalTrack>(StringComparer.OrdinalIgnoreCase);
+            List<LocalTrack> mergedDuplicates = new List<LocalTrack>();
             foreach (LocalTrack track in index.Tracks)
             {
                 string key = LibraryIndex.NormalizePath(track.Path);
-                if (key.Length > 0) byPath[key] = track;
+                if (key.Length == 0) continue;
+                LocalTrack known;
+                if (byPath.TryGetValue(key, out known))
+                {
+                    LocalTrack keep = PreferredRecord(known, track);
+                    byPath[key] = keep;
+                    mergedDuplicates.Add(ReferenceEquals(keep, known) ? track : known);
+                }
+                else
+                {
+                    byPath[key] = track;
+                }
             }
+            if (mergedDuplicates.Count > 0)
+                index.Tracks.RemoveAll(mergedDuplicates.Contains);
 
             HashSet<string> offlineRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (LibraryFolder folder in index.Folders)
@@ -80,6 +94,7 @@ namespace GarminMusicManager.Core.Library
                     if (folder.Status == LibraryFolderStatus.Online)
                         folder.Status = LibraryFolderStatus.Partial;
             }
+            files = DedupeCandidates(files);
             Report(progress, "枚举文件", 0, files.Count, "");
 
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -251,6 +266,31 @@ namespace GarminMusicManager.Core.Library
             index.LastScanAtUtcTicks = now;
             result.Total = index.Tracks.Count;
             return result;
+        }
+
+        private static List<FileCandidate> DedupeCandidates(List<FileCandidate> files)
+        {
+            Dictionary<string, FileCandidate> unique =
+                new Dictionary<string, FileCandidate>(StringComparer.OrdinalIgnoreCase);
+            foreach (FileCandidate file in files)
+            {
+                FileCandidate known;
+                if (!unique.TryGetValue(file.Path, out known)
+                    || LibraryIndex.NormalizeRoot(file.FolderRoot).Length
+                        > LibraryIndex.NormalizeRoot(known.FolderRoot).Length)
+                    unique[file.Path] = file;
+            }
+            return new List<FileCandidate>(unique.Values);
+        }
+
+        private static LocalTrack PreferredRecord(LocalTrack a, LocalTrack b)
+        {
+            bool aOk = a.Status == LocalTrackStatus.Ok;
+            bool bOk = b.Status == LocalTrackStatus.Ok;
+            if (aOk != bOk) return aOk ? a : b;
+            if (a.LastSeenAtUtcTicks != b.LastSeenAtUtcTicks)
+                return a.LastSeenAtUtcTicks > b.LastSeenAtUtcTicks ? a : b;
+            return a.AddedAtUtcTicks >= b.AddedAtUtcTicks ? a : b;
         }
 
         private static void Enumerate(string root, bool recursive, string folderRoot,

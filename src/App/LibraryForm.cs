@@ -4329,7 +4329,18 @@ namespace GarminMusicManager.App
             {
                 dialog.Description = "选择音乐文件夹（只索引，不改动文件）";
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                _index.AddFolder(dialog.SelectedPath, true);
+                LibraryFolder folder = _index.AddFolder(dialog.SelectedPath, true);
+                if (folder == null)
+                {
+                    LibraryFolder conflict = _index.FindOverlap(dialog.SelectedPath, true);
+                    AppDialog.Show(this,
+                        "「" + dialog.SelectedPath + "」与已监视的「"
+                        + (conflict != null ? conflict.Root : "") + "」范围重叠，"
+                        + "重复添加会让同一批歌曲出现两次。\n"
+                        + "请只保留范围更大的那个文件夹，或先移出其中一个。",
+                        "Garmin Music", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
                 _store.Save(_index);
                 _indexVersion++;
                 StartWatching();

@@ -135,6 +135,7 @@ namespace GarminMusicManager.Core.Library
                 existing.Recursive = recursive;
                 return existing;
             }
+            if (FindOverlap(root, recursive) != null) return null;
             LibraryFolder folder = new LibraryFolder();
             folder.Root = NormalizeRoot(root);
             folder.Recursive = recursive;
@@ -142,6 +143,21 @@ namespace GarminMusicManager.Core.Library
             folder.Status = LibraryFolderStatus.Online;
             Folders.Add(folder);
             return folder;
+        }
+
+        public LibraryFolder FindOverlap(string root, bool recursive)
+        {
+            string key = NormalizeRoot(root);
+            if (key.Length == 0) return null;
+            foreach (LibraryFolder folder in Folders)
+            {
+                string other = NormalizeRoot(folder.Root);
+                if (other.Length == 0) continue;
+                if (string.Equals(other, key, StringComparison.OrdinalIgnoreCase)) continue;
+                if (IsUnder(key, other) && folder.Recursive) return folder;
+                if (recursive && IsUnder(other, key)) return folder;
+            }
+            return null;
         }
 
         public int RemoveFolder(string root)

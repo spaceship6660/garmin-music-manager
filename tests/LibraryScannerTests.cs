@@ -54,6 +54,79 @@ namespace GarminMusicManager.Tests
         }
 
         [Test]
+        public static void NestedFoldersIndexEachFileOnce()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "gmm-scan-" + Guid.NewGuid().ToString("N"));
+            string sub = Path.Combine(dir, "sub");
+            Directory.CreateDirectory(sub);
+            try
+            {
+                string file = Path.Combine(sub, "a.wav");
+                File.WriteAllBytes(file, ToneWav.CreateSilence(8000, 1));
+
+                LibraryIndex index = new LibraryIndex();
+                index.Folders.Add(new LibraryFolder { Root = dir, Recursive = true });
+                index.Folders.Add(new LibraryFolder { Root = sub, Recursive = true });
+
+                LibraryScanner.Scan(index, null, null);
+                Check.Equal(1, index.Tracks.Count, "one record despite overlapping roots");
+                Check.Equal(LocalTrackStatus.Ok, index.Tracks[0].Status, "status after first scan");
+                Check.Equal(LibraryIndex.NormalizeRoot(sub),
+                    LibraryIndex.NormalizeRoot(index.Tracks[0].FolderRoot), "most specific root");
+
+                LibraryScanResult second = LibraryScanner.Scan(index, null, null);
+                Check.Equal(1, index.Tracks.Count, "still one record after rescan");
+                Check.Equal(0, second.Missing, "no phantom missing");
+                Check.Equal(LocalTrackStatus.Ok, index.Tracks[0].Status, "status after rescan");
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); }
+                catch { }
+            }
+        }
+
+        [Test]
+        public static void MergesDuplicateRecordsForSamePath()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "gmm-scan-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                string file = Path.Combine(dir, "a.wav");
+                File.WriteAllBytes(file, ToneWav.CreateSilence(8000, 1));
+
+                LibraryIndex index = new LibraryIndex();
+                index.AddFolder(dir, true);
+                LocalTrack stale = new LocalTrack();
+                stale.TrackId = "stale";
+                stale.Path = file;
+                stale.FolderRoot = dir;
+                stale.Status = LocalTrackStatus.Missing;
+                stale.LastSeenAtUtcTicks = 100;
+                LocalTrack live = new LocalTrack();
+                live.TrackId = "live";
+                live.Path = file;
+                live.FolderRoot = dir;
+                live.Status = LocalTrackStatus.Ok;
+                live.LastSeenAtUtcTicks = 200;
+                index.Tracks.Add(stale);
+                index.Tracks.Add(live);
+
+                LibraryScanResult result = LibraryScanner.Scan(index, null, null);
+                Check.Equal(1, index.Tracks.Count, "merged duplicate records");
+                Check.Equal("live", index.Tracks[0].TrackId, "kept the live record");
+                Check.Equal(0, result.Missing, "no phantom missing");
+                Check.Equal(LocalTrackStatus.Ok, index.Tracks[0].Status, "status ok");
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); }
+                catch { }
+            }
+        }
+
+        [Test]
         public static void FallsBackToFilenameMetadata()
         {
             string dir = Path.Combine(Path.GetTempPath(), "gmm-scan-" + Guid.NewGuid().ToString("N"));

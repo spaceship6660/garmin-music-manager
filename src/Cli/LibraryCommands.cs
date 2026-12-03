@@ -21,7 +21,14 @@ namespace GarminMusicManager.Cli
             }
             LibraryStore store = new LibraryStore();
             LibraryIndex index = store.Load();
-            LibraryFolder folder = index.AddFolder(path, Array.IndexOf(args, "--flat") < 0);
+            bool recursive = Array.IndexOf(args, "--flat") < 0;
+            LibraryFolder folder = index.AddFolder(path, recursive);
+            if (folder == null)
+            {
+                LibraryFolder overlap = index.FindOverlap(path, recursive);
+                Console.WriteLine("FOLDER_OVERLAPS " + (overlap != null ? overlap.Root : ""));
+                return 3;
+            }
             store.Save(index);
             Console.WriteLine("LIBRARY_FOLDER_ADDED " + folder.Root + " recursive=" + folder.Recursive);
             return 0;
