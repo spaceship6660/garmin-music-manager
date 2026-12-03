@@ -57,6 +57,24 @@ namespace GarminMusicManager.Core.Wpd
             return Find(session, path) == null;
         }
 
+        public static bool DeleteByIdWithReconcile(IWpdSession session, string objectId)
+        {
+            try { session.DeleteObject(objectId); }
+            catch (COMException) { }
+            if (FindById(session, objectId) == null) return true;
+            try { session.DeleteObject(objectId); }
+            catch (COMException) { }
+            return FindById(session, objectId) == null;
+        }
+
+        private static WpdEntry FindById(IWpdSession session, string objectId)
+        {
+            foreach (WpdEntry entry in session.EnumerateAll())
+                if (string.Equals(entry.ObjectId, objectId, StringComparison.OrdinalIgnoreCase))
+                    return entry;
+            return null;
+        }
+
         private static WpdEntry Find(IWpdSession session, string path)
         {
             string key = DevicePaths.Normalize(path);

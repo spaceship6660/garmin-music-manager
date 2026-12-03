@@ -508,6 +508,82 @@ namespace GarminMusicManager.Tests
         }
 
         [Test]
+        public static void ReplaceAbortsWhenStalePlaylistCannotBeDeleted()
+        {
+            FakeWpdSession fake = Device();
+            ImportPlan plan = new ImportPlan();
+            plan.Options.CreatePlaylist = true;
+            plan.Options.PlaylistName = "Big";
+            for (int i = 0; i < 3; i++)
+            {
+                string path = "Music\\Artist\\Album\\t" + i.ToString("000") + ".mp3";
+                AddExistingTrack(fake, path);
+                plan.Items.Add(AlreadyOnDeviceItem(path));
+            }
+            AddPlaylist(fake, "P0", "Music\\Big.m3u8", "0:/Music/old.mp3\r\n");
+            fake.FailDeletes.Add("P0");
+            ImportPlaylistPlan list = new ImportPlaylistPlan();
+            list.Name = "Big";
+            foreach (ImportItem item in plan.Items) list.Items.Add(item);
+            list.ReplaceObjectIds.Add("P0");
+            plan.Playlists.Add(list);
+
+            ImportResult result = ImportService.Execute(plan, fake, Paths(), null, null, null);
+
+            Check.True(!string.IsNullOrEmpty(result.PlaylistError), "replace failure surfaced");
+            Check.Equal(1, result.Playlists.Count, "single failed outcome");
+            Check.True(!string.IsNullOrEmpty(result.Playlists[0].Error), "outcome error");
+            WpdEntry old = FindByPath(fake, "Music\\Big.m3u8");
+            Check.True(old != null, "old playlist kept");
+            Check.Equal(1, CountLines(fake.ReadTextFile(old.ObjectId)), "old content intact");
+            Check.True(FindByPath(fake, "Music\\Big (2).m3u8") == null, "no chunk written");
+        }
+
+        [Test]
+        public static void ReplaceRemovesStaleChunksWhenDeviceOmitsExtensionInName()
+        {
+            // 真机 WPD 的 ObjectName 不带扩展名（"Big (2)"），完整文件名只在 OriginalFileName/Path 里。
+            FakeWpdSession fake = Device();
+            ImportPlan plan = new ImportPlan();
+            plan.Options.CreatePlaylist = true;
+            plan.Options.PlaylistName = "Big";
+            for (int i = 0; i < 205; i++)
+            {
+                string path = "Music\\Artist\\Album\\t" + i.ToString("000") + ".mp3";
+                AddExistingTrack(fake, path);
+                plan.Items.Add(AlreadyOnDeviceItem(path));
+            }
+            AddRealDevicePlaylist(fake, "P0", "Music\\Big.m3u8", "0:/Music/old.mp3\r\n");
+            AddRealDevicePlaylist(fake, "P1", "Music\\Big (2).m3u8", "0:/Music/old2.mp3\r\n");
+            ImportPlaylistPlan list = new ImportPlaylistPlan();
+            list.Name = "Big";
+            foreach (ImportItem item in plan.Items) list.Items.Add(item);
+            list.ReplaceObjectIds.Add("P0");
+            plan.Playlists.Add(list);
+
+            ImportResult result = ImportService.Execute(plan, fake, Paths(), null, null, null);
+
+            Check.Equal(2, result.Playlists.Count, "chunk count");
+            WpdEntry second = FindByPath(fake, "Music\\Big (2).m3u8");
+            Check.True(second != null, "chunk 2 recreated");
+            Check.Equal(5, CountLines(fake.ReadTextFile(second.ObjectId)), "chunk 2 lines");
+            Check.True(FindByPath(fake, "Music\\Big (3).m3u8") == null, "no chunk 3");
+        }
+
+        private static void AddRealDevicePlaylist(FakeWpdSession fake, string objectId,
+            string path, string text)
+        {
+            WpdEntry entry = new WpdEntry();
+            entry.ObjectId = objectId;
+            entry.ParentId = "D";
+            entry.Path = path;
+            entry.Name = Path.GetFileNameWithoutExtension(path);
+            entry.OriginalFileName = Path.GetFileName(path);
+            fake.AddEntry(entry);
+            fake.AddFile(objectId, System.Text.Encoding.UTF8.GetBytes(text));
+        }
+
+        [Test]
         public static void ChunkNamesAvoidExistingPlaylistFiles()
         {
             FakeWpdSession fake = Device();

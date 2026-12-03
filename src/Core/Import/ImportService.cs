@@ -317,7 +317,10 @@ namespace GarminMusicManager.Core.Import
             if (playlist.ReplaceObjectIds != null && playlist.ReplaceObjectIds.Count > 0)
             {
                 foreach (string staleObjectId in playlist.ReplaceObjectIds)
-                    if (!string.IsNullOrEmpty(staleObjectId)) session.DeleteObject(staleObjectId);
+                    if (!string.IsNullOrEmpty(staleObjectId)
+                        && !WpdRetry.DeleteByIdWithReconcile(session, staleObjectId))
+                        throw new InvalidOperationException(
+                            "Replace playlist delete failed: " + staleObjectId);
                 DeleteStaleChunks(session, paths, baseName);
             }
 
@@ -380,7 +383,10 @@ namespace GarminMusicManager.Core.Import
                 string parent = Path.GetDirectoryName(entry.Path ?? "");
                 if (!string.Equals(Normalize(parent), rootPath, StringComparison.OrdinalIgnoreCase))
                     continue;
-                if (pattern.IsMatch(entry.Name ?? "")) stale.Add(entry);
+                // 手表的 WPD ObjectName 不带扩展名，完整文件名只在 Path（ObjectOriginalFileName）里。
+                string fileName = Path.GetFileName(entry.Path ?? "");
+                if (string.IsNullOrEmpty(fileName)) fileName = entry.Name ?? "";
+                if (pattern.IsMatch(fileName)) stale.Add(entry);
             }
             foreach (WpdEntry entry in stale)
                 if (!WpdRetry.DeleteWithReconcile(session, entry.ObjectId, entry.Path))
