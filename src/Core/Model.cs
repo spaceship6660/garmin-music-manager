@@ -125,6 +125,8 @@ namespace GarminMusicManager.Core
         public string TrackRoot { get; set; }
         public string PlaylistRoot { get; set; }
         public int TrackCount { get; set; }
+        // 枚举到的 WPD 对象总数（含目录/封面等），用于下次读取时估算进度。
+        public int ObjectCount { get; set; }
         public int PlaylistCount { get; set; }
         public int PlaylistEntryCount { get; set; }
         public int DanglingEntryCount { get; set; }

@@ -7,6 +7,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -40,7 +41,12 @@ namespace GarminMusicManager.App
         private DeviceSnapshot _deviceSnapshot;
         private bool _deviceBusy;
         private Task _staleDeviceScan;
+        private DateTime _staleDeviceScanAt;
         private const int DeviceScanTimeoutSeconds = 180;
+        // 取消/超时后给后台扫描的宽限时间：超过这个时间仍未停止，才认为是卡在 WPD COM 调用里。
+        private const int ScanStopGraceSeconds = 6;
+        // 遗留任务超过「扫描上限 + 该余量」仍未结束，视为僵尸线程，不再阻塞后续扫描。
+        private const int StaleScanZombieGraceSeconds = 90;
         private PlaylistIndex _deviceIndex;
         private PlaylistInfo _devicePlaylistDetail;
         private string _detailType;
@@ -90,6 +96,11 @@ namespace GarminMusicManager.App
         private NavButton _watchOrphans;
         private UiButton _watchScanButton;
         private Label _watchStatusLabel;
+        private SideProgressBar _watchProgressBar;
+        private int _watchReadExpected;
+        private int _watchReadCount;
+        private DateTime _watchReadStarted;
+        private bool _watchReadProgressActive;
         private UiButton _newPlaylistButton;
         private UiButton _syncPlaylistButton;
         private UiButton _playlistRemoveButton;
@@ -417,6 +428,13 @@ namespace GarminMusicManager.App
             _watchStatusLabel.TextAlign = ContentAlignment.MiddleLeft;
             _watchStatusLabel.Margin = new Padding(4, 0, 0, 4);
             flow.Controls.Add(_watchStatusLabel);
+
+            _watchProgressBar = new SideProgressBar();
+            _watchProgressBar.Width = 184;
+            _watchProgressBar.Height = 6;
+            _watchProgressBar.Margin = new Padding(4, 0, 0, 6);
+            _watchProgressBar.Visible = false;
+            flow.Controls.Add(_watchProgressBar);
 
             NavButton diagNav = new NavButton();
             diagNav.Title = "连接诊断";
@@ -1784,14 +1802,32 @@ namespace GarminMusicManager.App
             return null;
         }
 
+        private List<PlaylistInfo> SelectedDevicePlaylists()
+        {
+            List<PlaylistInfo> playlists = new List<PlaylistInfo>();
+            if (_deviceList == null) return playlists;
+            foreach (ListRow row in _deviceList.SelectedItems)
+            {
+                PlaylistInfo playlist = row.Tag as PlaylistInfo;
+                if (playlist != null) playlists.Add(playlist);
+            }
+            return playlists;
+        }
+
         private async Task DeleteSelectedPlaylistAsync()
         {
             if (_busy || _deviceBusy) return;
             PlaylistInfo playlist = _devicePlaylistDetail;
             if (playlist == null)
             {
-                if (_deviceList == null || _deviceList.SelectedCount != 1) return;
-                playlist = _deviceList.SelectedItems[0].Tag as PlaylistInfo;
+                List<PlaylistInfo> selected = SelectedDevicePlaylists();
+                if (selected.Count > 1)
+                {
+                    await DeleteSelectedPlaylistsBatchAsync(selected);
+                    return;
+                }
+                if (selected.Count != 1) return;
+                playlist = selected[0];
             }
             if (playlist == null) return;
             DeviceSnapshot snapshot = _deviceSnapshot;
@@ -1853,6 +1889,259 @@ namespace GarminMusicManager.App
                 return;
             }
             await ExecuteDeletePlaylistAsync(playlist, mode, preview, snapshot);
+        }
+
+        // 多选歌单批量删除：只删歌单文件，曲目保留。逐项展示 + 必须勾选确认 + 再确认一次。
+        private async Task DeleteSelectedPlaylistsBatchAsync(List<PlaylistInfo> playlists)
+        {
+            DeviceSnapshot snapshot = _deviceSnapshot;
+            if (snapshot == null || snapshot.Report == null || snapshot.Paths == null) return;
+            if (!snapshot.HasApproval)
+            {
+                DialogResult answer = AppDialog.Show(this,
+                    "还没有写入许可。需要创建并删除一个临时歌单来验证写入，继续？",
+                    "写入验证", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (answer != DialogResult.Yes) return;
+                if (!await VerifyWriteAsync(snapshot)) return;
+            }
+
+            PlaylistIndex index = _deviceIndex ?? PlaylistIndex.Build(snapshot.Report.Playlists);
+            List<DeletePlan> plans = new List<DeletePlan>();
+            List<PlaylistBatchItem> items = new List<PlaylistBatchItem>();
+            try
+            {
+                foreach (PlaylistInfo playlist in playlists)
+                {
+                    plans.Add(PlaylistDeleteService.BuildPlan(snapshot.Report, index,
+                        snapshot.Paths, playlist.File.Path, DeleteMode.PlaylistOnly));
+                    PlaylistBatchItem item = new PlaylistBatchItem();
+                    item.Name = playlist.Name;
+                    item.Path = playlist.File.Path;
+                    item.EntryCount = playlist.Entries.Count;
+                    items.Add(item);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppDialog.Show(this, "无法生成删除计划：\n" + ex.Message, "未执行删除",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            using (DeletePlaylistBatchDialog dialog = new DeletePlaylistBatchDialog(items))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            }
+
+            // 格外确认：批量删除前再问一次，默认「否」。
+            StringBuilder names = new StringBuilder();
+            int shown = 0;
+            foreach (PlaylistBatchItem item in items)
+            {
+                if (shown >= 8)
+                {
+                    names.Append("\r\n… 另有 ").Append(items.Count - shown).Append(" 个歌单");
+                    break;
+                }
+                if (shown > 0) names.Append("\r\n");
+                names.Append("· ").Append(item.Name);
+                shown++;
+            }
+            DialogResult final = AppDialog.Show(this,
+                "即将删除 " + items.Count + " 个手表歌单：\r\n" + names
+                + "\r\n\r\n曲目全部保留；歌单原始内容会先备份，删除后可「撤销上次删除」。",
+                "确认删除 " + items.Count + " 个歌单", MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            if (final != DialogResult.Yes) return;
+
+            await ExecuteBatchDeletePlaylistsAsync(plans, snapshot);
+        }
+
+        private async Task ExecuteBatchDeletePlaylistsAsync(List<DeletePlan> plans,
+            DeviceSnapshot snapshot)
+        {
+            if (_busy || _deviceBusy) return;
+            _busy = true;
+            UpdateSelectionSummary();
+            DeleteWorkerResult result = null;
+            try
+            {
+                using (BusyDialog busy = new BusyDialog("正在删除歌单", "请勿操作其他文件或拔出手表"))
+                {
+                    busy.Shown += async delegate
+                    {
+                        try
+                        {
+                            result = await Task.Run((Func<DeleteWorkerResult>)delegate
+                            {
+                                return ExecuteBatchDeleteWorker(plans, snapshot, busy.Report);
+                            });
+                        }
+                        catch (Exception ex)
+                        {
+                            result = DeleteWorkerResult.Failure("删除失败：" + ex.Message, null);
+                        }
+                        finally { busy.Finish(); }
+                    };
+                    busy.ShowDialog(this);
+                }
+            }
+            finally
+            {
+                _busy = false;
+                UpdateSelectionSummary();
+            }
+            if (result == null) result = DeleteWorkerResult.Failure("删除未完成。", null);
+            if (!string.IsNullOrEmpty(result.BackupPath))
+            {
+                PruneUiBackups(result.BackupPath);
+                _lastUndo = result.Success && result.Undo != null ? result.Undo : null;
+            }
+            SetStatus(result.StatusText, result.Success ? Theme.Green : Theme.Danger);
+            string heading = result.Success
+                ? "已删除 " + result.PlaylistCount + " 个歌单"
+                : "删除未完成";
+            string detail = result.Success
+                ? "曲目未删除；歌单原始内容已备份，可以撤销。"
+                : result.StatusText;
+            bool canUndo = result.Success && result.Undo != null;
+            bool undoRequested = false;
+            using (DeleteResultDialog dialog = new DeleteResultDialog(heading, detail,
+                result.BackupPath, canUndo))
+            {
+                dialog.ShowDialog(this);
+                undoRequested = dialog.UndoRequested && canUndo;
+            }
+            if (undoRequested) await UndoLastDeleteAsync(result.Undo);
+            else await RefreshDeviceAsync();
+            UpdateSelectionSummary();
+        }
+
+        private DeleteWorkerResult ExecuteBatchDeleteWorker(List<DeletePlan> plans,
+            DeviceSnapshot snapshot, Action<string, int, int> progress)
+        {
+            string backupPath = null;
+            bool locked = false;
+            try
+            {
+                Preflight.AcquireSingleInstance();
+                locked = true;
+                Preflight.RefuseIfExpressRunning();
+                if (progress != null) progress("正在扫描手表并复核删除范围…", 0, 0);
+
+                using (WpdSession session = new WpdSession())
+                {
+                    session.Open(snapshot.PnpId);
+                    if (!string.Equals(session.StorageObjectId, snapshot.StorageObjectId,
+                        StringComparison.OrdinalIgnoreCase))
+                        return DeleteWorkerResult.Failure(
+                            "存储对象已变化，请重新扫描后再试。未执行删除。", null);
+                    GarminPaths paths = GarminDeviceXml.Parse(session.ReadDeviceXml());
+                    if (!paths.RootTrusted)
+                        return DeleteWorkerResult.Failure("媒体根不可信，未执行删除。", null);
+                    ScanReport report = DeviceScanner.Scan(session, paths, delegate(int count)
+                    {
+                        if (progress != null)
+                            progress("正在扫描手表并复核删除范围… 已发现 " + count + " 个对象", 0, 0);
+                    });
+
+                    PlaylistIndex index = PlaylistIndex.Build(report.Playlists);
+                    List<DeletePlan> verified = new List<DeletePlan>();
+                    StringBuilder missing = new StringBuilder();
+                    foreach (DeletePlan plan in plans)
+                    {
+                        PlaylistInfo target = FindPlaylistByPath(report, plan.PlaylistPath);
+                        if (target == null || !string.Equals(target.File.ObjectId,
+                            plan.PlaylistObjectId, StringComparison.Ordinal))
+                        {
+                            if (missing.Length > 0) missing.Append("、");
+                            missing.Append(plan.PlaylistName);
+                            continue;
+                        }
+                        verified.Add(PlaylistDeleteService.BuildPlan(report, index, paths,
+                            target.File.Path, DeleteMode.PlaylistOnly));
+                    }
+                    if (missing.Length > 0 || verified.Count == 0)
+                        return DeleteWorkerResult.Failure(
+                            "这些歌单已被改动，未执行删除：" + missing
+                            + (missing.Length > 0 ? "。请重新扫描后再试。" : "没有可删除的歌单。"), null);
+
+                    WriteApprovalStore.Require(snapshot.PnpId, session.StorageObjectId);
+                    if (progress != null) progress("正在备份全部歌单…", 0, 0);
+                    string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
+                        + Guid.NewGuid().ToString("N").Substring(0, 6);
+                    backupPath = Path.Combine(UiBackupRoot(), stamp);
+                    BackupService backup = new BackupService(backupPath);
+                    backup.BackupPlaylists(session, report.Playlists);
+                    backup.WritePlan(verified);
+
+                    BatchDeleteResult outcome;
+                    try
+                    {
+                        outcome = PlaylistDeleteService.ExecuteBatchPlaylistOnly(verified,
+                            session, paths, delegate(int current, int total)
+                            {
+                                if (progress != null) progress("正在删除歌单…", current, total);
+                            });
+                    }
+                    catch (Exception ex)
+                    {
+                        backup.WriteResult("BATCH_DELETE_FAILED: " + ex.Message);
+                        OperationLog.Write("ui-delete-playlists", snapshot.Name,
+                            "count=" + verified.Count, "DELETE_FAILED: " + ex.Message);
+                        return DeleteWorkerResult.Failure("删除失败：" + ex.Message, backupPath);
+                    }
+                    backup.WriteResult(outcome);
+
+                    bool partial = outcome.SurvivedPlaylists.Count > 0;
+                    OperationLog.Write("ui-delete-playlists", snapshot.Name,
+                        "count=" + verified.Count + " deleted=" + outcome.DeletedPlaylists.Count
+                        + " survived=" + outcome.SurvivedPlaylists.Count,
+                        partial ? "PARTIAL" : "DELETED");
+
+                    DeleteWorkerResult result = new DeleteWorkerResult();
+                    result.Success = !partial;
+                    result.PlaylistCount = outcome.DeletedPlaylists.Count;
+                    result.BackupPath = backupPath;
+                    if (partial)
+                    {
+                        result.StatusText = "已删除 " + outcome.DeletedPlaylists.Count
+                            + " 个歌单，" + outcome.SurvivedPlaylists.Count
+                            + " 个未能删除：" + string.Join("、", outcome.SurvivedPlaylists.ToArray());
+                    }
+                    else
+                    {
+                        result.StatusText = "已删除 " + outcome.DeletedPlaylists.Count
+                            + " 个歌单（曲目保留）。歌单原始内容已备份，可以撤销。";
+                    }
+                    UndoRecord undo = new UndoRecord();
+                    undo.PnpId = snapshot.PnpId;
+                    undo.StorageObjectId = session.StorageObjectId;
+                    undo.DeviceName = snapshot.Name;
+                    undo.BackupPath = backupPath;
+                    foreach (string path in outcome.DeletedPlaylists)
+                    {
+                        PlaylistInfo deleted = FindPlaylistByPath(report, path);
+                        if (deleted == null) continue;
+                        UndoEntry entry = new UndoEntry();
+                        entry.PlaylistPath = path;
+                        entry.ParentPath = Path.GetDirectoryName(path.Replace('/', '\\'));
+                        entry.OriginalText = deleted.OriginalText ?? "";
+                        undo.Entries.Add(entry);
+                    }
+                    if (undo.Entries.Count == 0) undo = null;
+                    result.Undo = partial ? null : undo;
+                    return result;
+                }
+            }
+            catch (Exception ex)
+            {
+                return DeleteWorkerResult.Failure("删除失败：" + ex.Message, backupPath);
+            }
+            finally
+            {
+                if (locked) Preflight.ReleaseSingleInstance();
+            }
         }
 
         private async Task ExecuteDeletePlaylistAsync(PlaylistInfo playlist, DeleteMode mode,
@@ -1998,10 +2287,12 @@ namespace GarminMusicManager.App
                     if (result.DeletedTracks == 0)
                     {
                         undo = new UndoRecord();
-                        undo.PlaylistPath = plan.PlaylistPath;
-                        undo.ParentPath = Path.GetDirectoryName(
+                        UndoEntry undoEntry = new UndoEntry();
+                        undoEntry.PlaylistPath = plan.PlaylistPath;
+                        undoEntry.ParentPath = Path.GetDirectoryName(
                             plan.PlaylistPath.Replace('/', '\\'));
-                        undo.OriginalText = target.OriginalText ?? "";
+                        undoEntry.OriginalText = target.OriginalText ?? "";
+                        undo.Entries.Add(undoEntry);
                         undo.PnpId = snapshot.PnpId;
                         undo.StorageObjectId = session.StorageObjectId;
                         undo.DeviceName = snapshot.Name;
@@ -2055,6 +2346,7 @@ namespace GarminMusicManager.App
             _busy = true;
             UpdateSelectionSummary();
             string error = null;
+            int restoredTotal = 0;
             using (BusyDialog busy = new BusyDialog("正在撤销删除", "请勿操作其他文件或拔出手表"))
             {
                 busy.Shown += async delegate
@@ -2084,34 +2376,42 @@ namespace GarminMusicManager.App
                                     if (!paths.RootTrusted)
                                         throw new InvalidOperationException(
                                             "媒体根不可信，无法撤销。");
-                                    paths.WriteGuard.ThrowIfNotAllowed(undo.PlaylistPath);
-                                    WpdEntry existing = FindDeviceEntry(session, undo.PlaylistPath);
-                                    if (existing != null)
-                                        throw new InvalidOperationException(
-                                            "同名歌单已存在，未覆盖。");
-                                    string parentPath = undo.ParentPath;
-                                    if (string.IsNullOrEmpty(parentPath))
-                                        parentPath = paths.PlaylistRoot;
-                                    WpdEntry parent = FindDeviceFolder(session, parentPath);
-                                    if (parent == null)
-                                        throw new InvalidOperationException(
-                                            "歌单目录不存在，无法撤销。");
-                                    string name = Path.GetFileName(
-                                        undo.PlaylistPath.Replace('/', '\\'));
+                                    int restoredCount = 0;
+                                    int total = undo.Entries.Count;
+                                    foreach (UndoEntry entry in undo.Entries)
+                                    {
+                                        if (total > 1)
+                                            busy.Report("正在写回歌单…", restoredCount, total);
+                                        paths.WriteGuard.ThrowIfNotAllowed(entry.PlaylistPath);
+                                        WpdEntry existing = FindDeviceEntry(session,
+                                            entry.PlaylistPath);
+                                        if (existing != null)
+                                            throw new InvalidOperationException(
+                                                "同名歌单已存在，未覆盖：" + entry.PlaylistPath);
+                                        string parentPath = entry.ParentPath;
+                                        if (string.IsNullOrEmpty(parentPath))
+                                            parentPath = paths.PlaylistRoot;
+                                        WpdEntry parent = FindDeviceFolder(session, parentPath);
+                                        if (parent == null)
+                                            throw new InvalidOperationException(
+                                                "歌单目录不存在，无法撤销。");
+                                        string name = Path.GetFileName(
+                                            entry.PlaylistPath.Replace('/', '\\'));
 
-                                    busy.Report("正在写回歌单…", 0, 0);
-                                    session.WriteTextFile(parent.ObjectId, name,
-                                        undo.OriginalText);
-                                    busy.Report("正在复核…", 0, 0);
-                                    WpdEntry restored = FindDeviceEntry(session,
-                                        undo.PlaylistPath);
-                                    if (restored == null || !PlaylistMatches(
-                                        undo.OriginalText,
-                                        session.ReadTextFile(restored.ObjectId)))
-                                        throw new InvalidOperationException(
-                                            "撤销写入校验失败。");
-                                    OperationLog.Write("ui-undo-delete", undo.DeviceName,
-                                        "restore=" + undo.PlaylistPath, "UNDO_OK");
+                                        session.WriteTextFile(parent.ObjectId, name,
+                                            entry.OriginalText);
+                                        WpdEntry restored = FindDeviceEntry(session,
+                                            entry.PlaylistPath);
+                                        if (restored == null || !PlaylistMatches(
+                                            entry.OriginalText,
+                                            session.ReadTextFile(restored.ObjectId)))
+                                            throw new InvalidOperationException(
+                                                "撤销写入校验失败：" + entry.PlaylistPath);
+                                        restoredCount++;
+                                        OperationLog.Write("ui-undo-delete", undo.DeviceName,
+                                            "restore=" + entry.PlaylistPath, "UNDO_OK");
+                                    }
+                                    restoredTotal = restoredCount;
                                 }
                             }
                             finally
@@ -2121,14 +2421,14 @@ namespace GarminMusicManager.App
                         });
                         PruneUiBackups(null);
                         _lastUndo = null;
-                        SetStatus("已撤销删除 · 歌单已恢复", Theme.Green);
+                        SetStatus("已撤销删除 · 已恢复 " + restoredTotal + " 个歌单", Theme.Green);
                     }
                     catch (Exception ex)
                     {
                         error = ex.Message;
                         SetStatus("撤销失败：" + ex.Message, Theme.Danger);
                         OperationLog.Write("ui-undo-delete", undo.DeviceName,
-                            "restore=" + undo.PlaylistPath, "UNDO_FAILED: " + ex.Message);
+                            "restore=" + undo.FirstPlaylistPath, "UNDO_FAILED: " + ex.Message);
                     }
                     finally { busy.Finish(); }
                 };
@@ -2177,6 +2477,84 @@ namespace GarminMusicManager.App
             if (_watchStatusLabel == null) return;
             _watchStatusLabel.Text = text;
             _watchStatusLabel.ForeColor = color;
+        }
+
+        // 开始一次后台读取时初始化侧栏进度条。上次成功读取的对象数用作总量估算；
+        // 没有基线（首次读取该设备）时退化为不确定态，只报已发现对象数。
+        private void BeginWatchReadProgress(string pnpId)
+        {
+            _watchReadCount = 0;
+            _watchReadStarted = DateTime.Now;
+            _watchReadProgressActive = true;
+            _watchReadExpected = 0;
+            int baseline = 0;
+            try { baseline = ScanBaseline.Load(pnpId).ObjectCount; }
+            catch (Exception) { baseline = 0; }
+            if (_watchProgressBar == null) return;
+            if (baseline >= 40)
+            {
+                _watchReadExpected = baseline;
+                _watchProgressBar.Begin(baseline);
+                SetWatchStatus("正在读取手表… 计算中…", Theme.Fg3);
+            }
+            else
+            {
+                _watchProgressBar.BeginIndeterminate();
+                SetWatchStatus("正在读取手表… 首次读取，无法预估", Theme.Fg3);
+            }
+        }
+
+        private void UpdateWatchReadProgress(int count)
+        {
+            _watchReadCount = count;
+            if (!_watchReadProgressActive) return;
+            double elapsed = (DateTime.Now - _watchReadStarted).TotalSeconds;
+            if (_watchReadExpected > 0 && count > _watchReadExpected)
+            {
+                // 设备对象变多（刚导入过）：放宽估算，避免长时间停在 99%。
+                _watchReadExpected = (int)Math.Ceiling(count * 1.06);
+                if (_watchProgressBar != null) _watchProgressBar.Maximum = _watchReadExpected;
+            }
+            if (_watchProgressBar != null && _watchReadExpected > 0)
+            {
+                int value = Math.Min(count, _watchReadExpected);
+                _watchProgressBar.Value = value;
+                int percent = (int)Math.Round(100.0 * value / _watchReadExpected);
+                if (percent > 99) percent = 99;
+                double rate = elapsed > 1.5 && count > 0 ? count / elapsed : 0;
+                string eta;
+                if (rate <= 0)
+                    eta = "计算中…";
+                else
+                {
+                    double remain = (_watchReadExpected - count) / rate;
+                    eta = remain <= 1 ? "即将完成" : FormatEta(remain);
+                }
+                SetWatchStatus("读取 " + percent + "% · 约剩 " + eta, Theme.Fg3);
+            }
+            else
+            {
+                SetWatchStatus("已发现 " + count + " 个对象 · 已用 "
+                    + FormatEta(elapsed), Theme.Fg3);
+            }
+            if (_watchMode && _deviceSnapshot == null && _deviceList != null)
+                _deviceList.EmptySubtitle = "已发现 " + count + " 个对象 · 读取完成后自动显示";
+        }
+
+        private void EndWatchReadProgress()
+        {
+            _watchReadProgressActive = false;
+            if (_watchProgressBar != null) _watchProgressBar.Stop();
+        }
+
+        private static string FormatEta(double seconds)
+        {
+            if (seconds < 1) return "0 秒";
+            int total = (int)Math.Ceiling(seconds);
+            if (total >= 3600)
+                return string.Format("{0}:{1:00}:{2:00}", total / 3600, (total % 3600) / 60, total % 60);
+            if (total >= 60) return string.Format("{0}:{1:00}", total / 60, total % 60);
+            return total + " 秒";
         }
 
         private void InvalidateDeviceSnapshot(string note)
@@ -2247,9 +2625,9 @@ namespace GarminMusicManager.App
                 SetStatus("正在处理其他任务，请稍候再对比");
                 return;
             }
-            if (_staleDeviceScan != null && !_staleDeviceScan.IsCompleted)
+            if (StaleScanActive())
             {
-                SetStatus("上一次读取手表仍在后台结束，请稍候再试");
+                SetStatus("上一次手表读取仍未结束，请稍候再试");
                 return;
             }
             InvalidateDeviceSnapshot("正在读取手表…");
@@ -2261,7 +2639,7 @@ namespace GarminMusicManager.App
         {
             if (_deviceAutoReadRunning || IsDisposed) return;
             if (_busy || _deviceBusy) return;
-            if (_staleDeviceScan != null && !_staleDeviceScan.IsCompleted) return;
+            if (StaleScanActive()) return;
             WpdDeviceInfo device = null;
             try { device = await Task.Run(new Func<WpdDeviceInfo>(FindGarminDevice)); }
             catch (Exception) { return; }
@@ -2277,59 +2655,70 @@ namespace GarminMusicManager.App
             _deviceAutoReadRunning = true;
             _deviceBusy = true;
             _watchCompareNote = "正在读取手表…";
-            SetWatchStatus("正在读取手表…", Theme.Fg3);
+            BeginWatchReadProgress(device.PnpId);
             if (IsLocalPlaylistsPage()) RenderList();
 
             DeviceSnapshot snapshot = null;
             string error = null;
             bool timedOut = false;
             long lastReport = 0;
-            try
+            using (CancellationTokenSource cts = new CancellationTokenSource())
             {
-                Task<DeviceSnapshot> scan = Task.Run(delegate
+                try
                 {
-                    return ScanDeviceCore(delegate(int count)
+                    Task<DeviceSnapshot> scan = Task.Run(delegate
                     {
-                        long now = Environment.TickCount;
-                        if (now - lastReport < 250) return;
-                        lastReport = now;
-                        try
+                        return ScanDeviceCore(delegate(int count)
                         {
-                            BeginInvoke(new Action(delegate
+                            long now = Environment.TickCount;
+                            if (now - lastReport < 250) return;
+                            lastReport = now;
+                            try
                             {
-                                if (!_deviceAutoReadRunning) return;
-                                SetWatchStatus("正在读取手表… " + count, Theme.Fg3);
-                            }));
-                        }
-                        catch (Exception) { }
+                                BeginInvoke(new Action(delegate
+                                {
+                                    if (!_deviceAutoReadRunning) return;
+                                    UpdateWatchReadProgress(count);
+                                }));
+                            }
+                            catch (Exception) { }
+                        }, cts.Token);
                     });
-                });
-                DateTime deadline = DateTime.UtcNow.AddSeconds(DeviceScanTimeoutSeconds);
-                while (!scan.IsCompleted)
-                {
-                    await Task.Delay(200);
-                    if (IsDisposed)
+                    DateTime deadline = DateTime.UtcNow.AddSeconds(DeviceScanTimeoutSeconds);
+                    while (!scan.IsCompleted)
                     {
-                        TrackStaleDeviceScan(scan);
-                        return;
+                        await Task.Delay(200);
+                        if (IsDisposed)
+                        {
+                            cts.Cancel();
+                            TrackStaleDeviceScan(scan);
+                            return;
+                        }
+                        if (DateTime.UtcNow >= deadline)
+                        {
+                            timedOut = true;
+                            break;
+                        }
                     }
-                    if (DateTime.UtcNow >= deadline)
+                    if (timedOut)
                     {
-                        timedOut = true;
-                        break;
+                        // 先请后台停止枚举；能停下来就不必再登记为遗留任务。
+                        cts.Cancel();
+                        await WaitForScanStopAsync(scan);
+                        if (!scan.IsCompleted) TrackStaleDeviceScan(scan);
+                    }
+                    else
+                    {
+                        try { snapshot = await scan; }
+                        catch (Exception ex) { error = ex.Message; }
                     }
                 }
-                if (timedOut) TrackStaleDeviceScan(scan);
-                else
+                finally
                 {
-                    try { snapshot = await scan; }
-                    catch (Exception ex) { error = ex.Message; }
+                    _deviceAutoReadRunning = false;
+                    _deviceBusy = false;
+                    EndWatchReadProgress();
                 }
-            }
-            finally
-            {
-                _deviceAutoReadRunning = false;
-                _deviceBusy = false;
             }
             if (IsDisposed) return;
             if (snapshot != null && snapshot.Report != null)
@@ -3951,12 +4340,17 @@ namespace GarminMusicManager.App
                 bool playlistDetailView = _devicePlaylistDetail != null;
                 int selectedTracks = 0;
                 long selectedBytes = 0;
+                int selectedPlaylists = 0;
                 if (_deviceList != null)
                 {
                     foreach (ListRow row in _deviceList.SelectedItems)
                     {
                         TrackInfo track = row.Tag as TrackInfo;
-                        if (track == null) continue;
+                        if (track == null)
+                        {
+                            if (row.Tag is PlaylistInfo) selectedPlaylists++;
+                            continue;
+                        }
                         selectedTracks++;
                         selectedBytes += (long)track.Size;
                     }
@@ -3986,15 +4380,16 @@ namespace GarminMusicManager.App
                     _deviceDetailButton.Enabled = deviceCount == 1;
                     _deviceDetailButton.Visible = true;
                 }
-                bool selectedPlaylist = playlistDetailView || (deviceCount == 1
-                    && _deviceList != null
-                    && _deviceList.SelectedItems[0].Tag is PlaylistInfo);
+                bool selectedPlaylist = playlistDetailView || selectedPlaylists > 0;
                 if (_deletePlaylistButton != null)
                 {
                     _deletePlaylistButton.Visible = _deviceView == DeviceView.Playlists
                         && _deviceSnapshot != null
                         && (!playlistDetailView || deviceCount == 0);
                     _deletePlaylistButton.Enabled = selectedPlaylist && !_busy && !_deviceBusy;
+                    _deletePlaylistButton.Text = selectedPlaylists > 1
+                        ? "删除 " + selectedPlaylists + " 个歌单…" : "删除歌单…";
+                    _deletePlaylistButton.Width = selectedPlaylists > 1 ? 132 : 100;
                 }
                 if (_undoDeleteButton != null)
                 {
@@ -5539,9 +5934,9 @@ namespace GarminMusicManager.App
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return null;
             }
-            if (_staleDeviceScan != null && !_staleDeviceScan.IsCompleted)
+            if (StaleScanActive())
             {
-                AppDialog.Show(this, "上一次读取手表仍在后台结束，请稍候再试。", "Garmin Music",
+                AppDialog.Show(this, "上一次手表读取仍未结束，请稍候再试。", "Garmin Music",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return null;
             }
@@ -5550,52 +5945,74 @@ namespace GarminMusicManager.App
             string error = null;
             bool canceled = false;
             bool timedOut = false;
+            bool alreadyBusy = _deviceBusy;
+            // 手动扫描期间必须占用设备忙标记，否则 2.5 秒轮询会再起一个并发扫描，
+            // 两个 WpdSession 抢同一台手表。
+            _deviceBusy = true;
+            using (CancellationTokenSource cts = new CancellationTokenSource())
             using (BusyDialog dialog = new BusyDialog("正在读取手表", "只读扫描，不会修改手表", true))
             {
-                dialog.Shown += async delegate
+                try
                 {
-                    dialog.Report("正在读取手表音乐…", 0, 0);
-                    Task<DeviceSnapshot> scan = Task.Run(delegate
+                    dialog.Shown += async delegate
                     {
-                        return ScanDeviceCore(delegate(int count)
+                        dialog.Report("正在读取手表音乐…", 0, 0);
+                        Task<DeviceSnapshot> scan = Task.Run(delegate
                         {
-                            dialog.Report("正在读取手表音乐… 已发现 " + count + " 个对象", 0, 0);
+                            return ScanDeviceCore(delegate(int count)
+                            {
+                                dialog.Report("正在读取手表音乐… 已发现 " + count + " 个对象", 0, 0);
+                            }, cts.Token);
                         });
-                    });
-                    DateTime deadline = DateTime.UtcNow.AddSeconds(DeviceScanTimeoutSeconds);
-                    try
-                    {
-                        bool abandoned = false;
-                        while (!scan.IsCompleted)
+                        DateTime deadline = DateTime.UtcNow.AddSeconds(DeviceScanTimeoutSeconds);
+                        try
                         {
-                            await Task.Delay(200);
-                            if (dialog.CancelRequested)
+                            bool abandoned = false;
+                            while (!scan.IsCompleted)
                             {
-                                canceled = true;
-                                abandoned = true;
-                                break;
+                                await Task.Delay(200);
+                                if (dialog.CancelRequested)
+                                {
+                                    canceled = true;
+                                    abandoned = true;
+                                    break;
+                                }
+                                if (DateTime.UtcNow >= deadline)
+                                {
+                                    timedOut = true;
+                                    abandoned = true;
+                                    break;
+                                }
                             }
-                            if (DateTime.UtcNow >= deadline)
+                            if (abandoned)
                             {
-                                timedOut = true;
-                                abandoned = true;
-                                break;
+                                // 取消不是「放弃等待」而是「真的停下来」：先请求中断枚举，
+                                // 给它几秒退出；退不掉才算遗留任务，否则会一直占着设备并吃掉结果。
+                                cts.Cancel();
+                                await WaitForScanStopAsync(scan);
+                                if (!scan.IsCompleted)
+                                {
+                                    TrackStaleDeviceScan(scan);
+                                    return;
+                                }
+                                try { await scan; }
+                                catch (Exception) { }
+                                return;
                             }
+                            try { snapshot = await scan; }
+                            catch (Exception ex) { error = ex.Message; }
                         }
-                        if (abandoned)
+                        finally
                         {
-                            TrackStaleDeviceScan(scan);
-                            return;
+                            dialog.Finish();
                         }
-                        try { snapshot = await scan; }
-                        catch (Exception ex) { error = ex.Message; }
-                    }
-                    finally
-                    {
-                        dialog.Finish();
-                    }
-                };
-                dialog.ShowDialog(this);
+                    };
+                    dialog.ShowDialog(this);
+                }
+                finally
+                {
+                    _deviceBusy = alreadyBusy;
+                }
             }
 
             if (canceled)
@@ -5620,9 +6037,33 @@ namespace GarminMusicManager.App
             return snapshot;
         }
 
+        // 等待被取消的扫描真正退出，最多等 ScanStopGraceSeconds 秒。
+        private static async Task WaitForScanStopAsync(Task scan)
+        {
+            DateTime deadline = DateTime.UtcNow.AddSeconds(ScanStopGraceSeconds);
+            while (!scan.IsCompleted && DateTime.UtcNow < deadline)
+                await Task.Delay(100);
+        }
+
+        // 遗留扫描是否仍然真实占用设备。超过最长扫描时长仍未结束的，判定为卡死的僵尸线程，
+        // 不再永久阻塞后续扫描（否则只能重启程序）。
+        private bool StaleScanActive()
+        {
+            if (_staleDeviceScan == null) return false;
+            if (_staleDeviceScan.IsCompleted) return false;
+            if ((DateTime.UtcNow - _staleDeviceScanAt).TotalSeconds
+                > DeviceScanTimeoutSeconds + StaleScanZombieGraceSeconds)
+            {
+                _staleDeviceScan = null;
+                return false;
+            }
+            return true;
+        }
+
         private void TrackStaleDeviceScan(Task scan)
         {
             _staleDeviceScan = scan;
+            _staleDeviceScanAt = DateTime.UtcNow;
             scan.ContinueWith(delegate(Task finished)
             {
                 try { finished.Wait(); }
@@ -5639,8 +6080,9 @@ namespace GarminMusicManager.App
             }, TaskScheduler.Default);
         }
 
-        private DeviceSnapshot ScanDeviceCore(Action<int> onObject)
+        private DeviceSnapshot ScanDeviceCore(Action<int> onObject, CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
             Preflight.RefuseIfExpressRunning();
             WpdDeviceInfo target = FindGarminDevice();
             if (target == null)
@@ -5652,7 +6094,13 @@ namespace GarminMusicManager.App
                 GarminPaths paths = GarminDeviceXml.Parse(session.ReadDeviceXml());
                 if (!paths.RootTrusted)
                     throw new InvalidOperationException("手表媒体根不可信，拒绝导入");
-                ScanReport report = DeviceScanner.Scan(session, paths, onObject);
+                ScanReport report = DeviceScanner.Scan(session, paths, onObject, token);
+                ScanBaseline baseline = new ScanBaseline();
+                baseline.PnpId = target.PnpId;
+                baseline.ObjectCount = report.ObjectCount;
+                baseline.TrackCount = report.TrackCount;
+                baseline.PlaylistCount = report.PlaylistCount;
+                ScanBaseline.Save(baseline);
                 ulong capacity = 0;
                 ulong free = 0;
                 session.GetStorageSpace(out capacity, out free);
@@ -6051,6 +6499,7 @@ namespace GarminMusicManager.App
             public bool Success;
             public string StatusText = "";
             public string PlaylistPath = "";
+            public int PlaylistCount;
             public int DeletedTracks;
             public int FailedTracks;
             public int Rewrites;
@@ -6068,15 +6517,26 @@ namespace GarminMusicManager.App
             }
         }
 
-        private sealed class UndoRecord
+        private sealed class UndoEntry
         {
             public string PlaylistPath = "";
             public string ParentPath = "";
             public string OriginalText = "";
+        }
+
+        private sealed class UndoRecord
+        {
+            public List<UndoEntry> Entries = new List<UndoEntry>();
             public string PnpId = "";
             public string StorageObjectId = "";
             public string DeviceName = "";
             public string BackupPath = "";
+
+            // 单歌单撤销仍只填一条；批量删除时按删除顺序放多条。
+            public string FirstPlaylistPath
+            {
+                get { return Entries.Count == 0 ? "" : Entries[0].PlaylistPath; }
+            }
         }
 
         private sealed class AlbumEntry

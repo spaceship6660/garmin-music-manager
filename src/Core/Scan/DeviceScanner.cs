@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using GarminMusicManager.Core.Garmin;
 using GarminMusicManager.Core.Wpd;
 
@@ -10,14 +11,19 @@ namespace GarminMusicManager.Core.Scan
     {
         public static ScanReport Scan(IWpdSession session, GarminPaths paths)
         {
-            return Scan(session, paths, null);
+            return Scan(session, paths, null, CancellationToken.None);
         }
 
         public static ScanReport Scan(IWpdSession session, GarminPaths paths, Action<int> onObject)
         {
-            IList<WpdEntry> all = onObject == null
-                ? session.EnumerateAll()
-                : session.EnumerateAll(onObject);
+            return Scan(session, paths, onObject, CancellationToken.None);
+        }
+
+        public static ScanReport Scan(IWpdSession session, GarminPaths paths, Action<int> onObject,
+            CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            IList<WpdEntry> all = session.EnumerateAll(onObject, token);
             Dictionary<string, TrackInfo> tracksByPath =
                 new Dictionary<string, TrackInfo>(StringComparer.OrdinalIgnoreCase);
             List<PlaylistInfo> playlists = new List<PlaylistInfo>();
@@ -25,6 +31,8 @@ namespace GarminMusicManager.Core.Scan
 
             foreach (WpdEntry e in all)
             {
+                // 歌单内容需要逐个读设备文件，这一步同样要能被取消打断。
+                token.ThrowIfCancellationRequested();
                 if (e.IsFolder || e.ObjectId == session.StorageObjectId) continue;
                 string fileName = string.IsNullOrEmpty(e.OriginalFileName) ? e.Name : e.OriginalFileName;
                 string ext = (Path.GetExtension(fileName) ?? "").ToLowerInvariant();
@@ -101,6 +109,7 @@ namespace GarminMusicManager.Core.Scan
             report.TrackRoot = paths.TrackRoot;
             report.PlaylistRoot = paths.PlaylistRoot;
             report.TrackCount = tracks.Count;
+            report.ObjectCount = all.Count;
             report.Tracks = tracks;
             report.PlaylistCount = playlists.Count;
             report.Playlists = playlists;

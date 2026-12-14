@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using GarminMusicManager.Core;
 using GarminMusicManager.Core.Wpd;
 
@@ -30,6 +31,12 @@ namespace GarminMusicManager.Tests
 
         public IList<WpdEntry> EnumerateAll(Action<int> progress)
         {
+            return EnumerateAll(progress, CancellationToken.None);
+        }
+
+        public IList<WpdEntry> EnumerateAll(Action<int> progress, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
             EnumerateCalls++;
             if (progress != null) progress(_entries.Count);
             return _entries;

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 
 namespace GarminMusicManager.Core.Wpd
 {
@@ -12,6 +13,10 @@ namespace GarminMusicManager.Core.Wpd
         void Open(string pnpDeviceId);
         IList<WpdEntry> EnumerateAll();
         IList<WpdEntry> EnumerateAll(Action<int> progress);
+
+        // 可中断枚举。取消时抛 OperationCanceledException，让调用方真正停止遍历，
+        // 而不是只放弃等待、留下一个仍占用设备的后台线程。
+        IList<WpdEntry> EnumerateAll(Action<int> progress, CancellationToken token);
         byte[] ReadFile(string objectId);
         string ReadTextFile(string objectId);
         string WriteTextFile(string parentObjectId, string name, string text);

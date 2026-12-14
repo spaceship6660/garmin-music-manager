@@ -59,6 +59,19 @@ namespace GarminMusicManager.Core.Services
         }
     }
 
+    // 批量删除歌单（仅歌单文件，不动曲目）的结果。
+    public sealed class BatchDeleteResult
+    {
+        public List<string> DeletedPlaylists { get; set; }
+        public List<string> SurvivedPlaylists { get; set; }
+
+        public BatchDeleteResult()
+        {
+            DeletedPlaylists = new List<string>();
+            SurvivedPlaylists = new List<string>();
+        }
+    }
+
     public static class PlaylistDeleteService
     {
         public static bool TryParseMode(string text, out DeleteMode mode)
@@ -262,8 +275,78 @@ namespace GarminMusicManager.Core.Services
             return result;
         }
 
-        private static Dictionary<string, WpdEntry> Snapshot(IWpdSession session)
+        // 批量删除多个歌单文件：一次快照校验全部对象，逐个删除，最后统一复核一次。
+        // 只接受 PlaylistOnly（曲目一律保留）；任何对象在扫描后发生变化都会在删除前中止。
+        public static BatchDeleteResult ExecuteBatchPlaylistOnly(IList<DeletePlan> plans,
+            IWpdSession session, GarminPaths paths, Action<int, int> progress)
         {
+            if (plans == null || plans.Count == 0)
+                throw new InvalidOperationException("No playlists selected for deletion");
+            foreach (DeletePlan plan in plans)
+            {
+                if (plan == null) throw new InvalidOperationException("Missing delete plan");
+                if (plan.Mode != DeleteMode.PlaylistOnly)
+                    throw new InvalidOperationException(
+                        "Batch delete only supports playlist-only mode: " + plan.PlaylistPath);
+                paths.WriteGuard.ThrowIfNotAllowed(plan.PlaylistPath);
+            }
+
+            Dictionary<string, WpdEntry> snapshot = Snapshot(session);
+            foreach (DeletePlan plan in plans)
+            {
+                WpdEntry entry;
+                if (!snapshot.TryGetValue(DevicePaths.Normalize(plan.PlaylistPath), out entry)
+                    || entry.IsFolder || entry.ObjectId != plan.PlaylistObjectId)
+                    throw new InvalidOperationException(
+                        "Playlist object changed: " + plan.PlaylistPath);
+            }
+
+            if (progress != null) progress(0, plans.Count);
+            for (int i = 0; i < plans.Count; i++)
+            {
+                try { session.DeleteObject(plans[i].PlaylistObjectId); }
+                catch (COMException) { }
+                if (progress != null) progress(i + 1, plans.Count);
+            }
+
+            if (progress != null) progress(plans.Count, plans.Count);
+            BatchDeleteResult result = new BatchDeleteResult();
+            Dictionary<string, WpdEntry> after = Snapshot(session);
+            List<DeletePlan> retry = new List<DeletePlan>();
+            foreach (DeletePlan plan in plans)
+            {
+                WpdEntry remaining;
+                if (after.TryGetValue(DevicePaths.Normalize(plan.PlaylistPath), out remaining))
+                    retry.Add(plan);
+                else
+                    result.DeletedPlaylists.Add(plan.PlaylistPath);
+            }
+            if (retry.Count == 0) return result;
+
+            // 删除结果集合不可信：仍存在的对象重试一次，再统一复核。
+            foreach (DeletePlan plan in retry)
+            {
+                WpdEntry current;
+                if (after.TryGetValue(DevicePaths.Normalize(plan.PlaylistPath), out current)
+                    && current.ObjectId == plan.PlaylistObjectId)
+                {
+                    try { session.DeleteObject(current.ObjectId); }
+                    catch (COMException) { }
+                }
+            }
+            after = Snapshot(session);
+            foreach (DeletePlan plan in retry)
+            {
+                WpdEntry remaining;
+                if (after.TryGetValue(DevicePaths.Normalize(plan.PlaylistPath), out remaining))
+                    result.SurvivedPlaylists.Add(plan.PlaylistPath);
+                else
+                    result.DeletedPlaylists.Add(plan.PlaylistPath);
+            }
+            return result;
+        }
+
+        private static Dictionary<string, WpdEntry> Snapshot(IWpdSession session)        {
             Dictionary<string, WpdEntry> map =
                 new Dictionary<string, WpdEntry>(StringComparer.OrdinalIgnoreCase);
             foreach (WpdEntry entry in session.EnumerateAll())

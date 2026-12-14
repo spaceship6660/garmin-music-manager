@@ -221,9 +221,106 @@ namespace GarminMusicManager.Tests
             Check.True(WpdLookup.Find(fake, "Music\\A.m3u8") != null, "playlist kept on failure");
         }
 
-        private static void AddFake(FakeWpdSession fake, string id, string parentId,
-            string path, bool folder)
+        [Test]
+        public static void ExecuteBatchPlaylistOnlyDeletesEveryTarget()
         {
+            ScanReport report = Report();
+            PlaylistIndex index = PlaylistIndex.Build(report.Playlists);
+            List<DeletePlan> plans = new List<DeletePlan>();
+            plans.Add(PlaylistDeleteService.BuildPlan(report, index, Paths(),
+                "Music\\A.m3u8", DeleteMode.PlaylistOnly));
+            plans.Add(PlaylistDeleteService.BuildPlan(report, index, Paths(),
+                "Music\\B.m3u8", DeleteMode.PlaylistOnly));
+
+            FakeWpdSession fake = new FakeWpdSession();
+            AddFake(fake, "D", "", "Music", true);
+            AddFake(fake, "PA", "D", "Music\\A.m3u8", false);
+            AddFake(fake, "PB", "D", "Music\\B.m3u8", false);
+            AddFake(fake, "Music\\x.mp3", "D", "Music\\x.mp3", false);
+
+            BatchDeleteResult result = PlaylistDeleteService.ExecuteBatchPlaylistOnly(
+                plans, fake, Paths(), null);
+            // 一次快照校验 + 一次复核；不应按歌单数反复全表枚举。
+            Check.Equal(2, fake.EnumerateCalls, "one snapshot and one verify");
+            Check.Equal(2, result.DeletedPlaylists.Count, "both playlists deleted");
+            Check.Equal(0, result.SurvivedPlaylists.Count, "none survived");
+            Check.True(WpdLookup.Find(fake, "Music\\A.m3u8") == null, "A gone");
+            Check.True(WpdLookup.Find(fake, "Music\\B.m3u8") == null, "B gone");
+            Check.True(WpdLookup.Find(fake, "Music\\x.mp3") != null, "tracks untouched");
+        }
+
+        [Test]
+        public static void ExecuteBatchRejectsTrackDeletingPlans()
+        {
+            ScanReport report = Report();
+            PlaylistIndex index = PlaylistIndex.Build(report.Playlists);
+            List<DeletePlan> plans = new List<DeletePlan>();
+            plans.Add(PlaylistDeleteService.BuildPlan(report, index, Paths(),
+                "Music\\A.m3u8", DeleteMode.AllTracks));
+            FakeWpdSession fake = new FakeWpdSession();
+            AddFake(fake, "D", "", "Music", true);
+            AddFake(fake, "PA", "D", "Music\\A.m3u8", false);
+            bool threw = false;
+            try { PlaylistDeleteService.ExecuteBatchPlaylistOnly(plans, fake, Paths(), null); }
+            catch (InvalidOperationException) { threw = true; }
+            Check.True(threw, "batch must refuse track deletion");
+            Check.True(WpdLookup.Find(fake, "Music\\A.m3u8") != null, "nothing deleted");
+        }
+
+        [Test]
+        public static void ExecuteBatchReportsPlaylistsThatSurviveDelete()
+        {
+            ScanReport report = Report();
+            PlaylistIndex index = PlaylistIndex.Build(report.Playlists);
+            List<DeletePlan> plans = new List<DeletePlan>();
+            plans.Add(PlaylistDeleteService.BuildPlan(report, index, Paths(),
+                "Music\\A.m3u8", DeleteMode.PlaylistOnly));
+            plans.Add(PlaylistDeleteService.BuildPlan(report, index, Paths(),
+                "Music\\B.m3u8", DeleteMode.PlaylistOnly));
+
+            FakeWpdSession fake = new FakeWpdSession();
+            AddFake(fake, "D", "", "Music", true);
+            AddFake(fake, "PA", "D", "Music\\A.m3u8", false);
+            AddFake(fake, "PB", "D", "Music\\B.m3u8", false);
+            fake.FailDeletes.Add("PA");
+
+            int lastCurrent = 0;
+            int lastTotal = 0;
+            BatchDeleteResult result = PlaylistDeleteService.ExecuteBatchPlaylistOnly(
+                plans, fake, Paths(), delegate(int current, int total)
+                {
+                    lastCurrent = current;
+                    lastTotal = total;
+                });
+            Check.Equal(1, result.DeletedPlaylists.Count, "B deleted");
+            Check.Equal(1, result.SurvivedPlaylists.Count, "A survived");
+            Check.Equal("Music\\A.m3u8", result.SurvivedPlaylists[0], "A reported");
+            Check.Equal(2, lastTotal, "progress total");
+            Check.Equal(2, lastCurrent, "progress complete");
+            Check.Equal(3, fake.EnumerateCalls, "snapshot, verify, retry verify");
+        }
+
+        [Test]
+        public static void ExecuteBatchAbortsWhenObjectChangedBeforeDelete()
+        {
+            ScanReport report = Report();
+            PlaylistIndex index = PlaylistIndex.Build(report.Playlists);
+            List<DeletePlan> plans = new List<DeletePlan>();
+            plans.Add(PlaylistDeleteService.BuildPlan(report, index, Paths(),
+                "Music\\A.m3u8", DeleteMode.PlaylistOnly));
+
+            FakeWpdSession fake = new FakeWpdSession();
+            AddFake(fake, "D", "", "Music", true);
+            AddFake(fake, "PA_NEW", "D", "Music\\A.m3u8", false);
+            bool threw = false;
+            try { PlaylistDeleteService.ExecuteBatchPlaylistOnly(plans, fake, Paths(), null); }
+            catch (InvalidOperationException) { threw = true; }
+            Check.True(threw, "changed object must abort");
+            Check.True(WpdLookup.Find(fake, "Music\\A.m3u8") != null, "nothing deleted");
+        }
+
+        private static void AddFake(FakeWpdSession fake, string id, string parentId,
+            string path, bool folder)        {
             WpdEntry entry = new WpdEntry();
             entry.ObjectId = id;
             entry.ParentId = parentId;

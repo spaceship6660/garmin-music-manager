@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Api = PortableDeviceApiLib;
 using Types = PortableDeviceTypesLib;
 
@@ -89,19 +90,26 @@ namespace GarminMusicManager.Core.Wpd
 
         public IList<WpdEntry> EnumerateAll()
         {
-            return EnumerateAll(null);
+            return EnumerateAll(null, CancellationToken.None);
         }
 
         public IList<WpdEntry> EnumerateAll(Action<int> progress)
         {
+            return EnumerateAll(progress, CancellationToken.None);
+        }
+
+        public IList<WpdEntry> EnumerateAll(Action<int> progress, CancellationToken token)
+        {
             return WpdRetry.RetryRead<IList<WpdEntry>>(delegate
             {
-                return EnumerateAllCore(progress);
+                return EnumerateAllCore(progress, token);
             }, 3);
         }
 
-        private IList<WpdEntry> EnumerateAllCore(Action<int> progress)
+        private IList<WpdEntry> EnumerateAllCore(Action<int> progress, CancellationToken token)
         {
+            // 每一轮 WPD 往返前都检查一次取消，保证取消后能在一次对象读取内退出。
+            token.ThrowIfCancellationRequested();
             List<WpdEntry> all = new List<WpdEntry>();
             WpdEntry root = ReadEntry(StorageObjectId, new WpdEntry());
             root.Path = "";
@@ -112,9 +120,11 @@ namespace GarminMusicManager.Core.Wpd
             int reported = 0;
             while (queue.Count > 0)
             {
+                token.ThrowIfCancellationRequested();
                 WpdEntry parent = queue.Dequeue();
                 foreach (string childId in WpdRawInterop.EnumerateChildIds(_content, parent.ObjectId, 16))
                 {
+                    token.ThrowIfCancellationRequested();
                     WpdEntry child = ReadEntry(childId, parent);
                     all.Add(child);
                     if (progress != null && all.Count - reported >= 32)
