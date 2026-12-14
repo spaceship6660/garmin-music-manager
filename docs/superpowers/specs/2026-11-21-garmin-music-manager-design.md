@@ -133,9 +133,11 @@ WPD 访问层
 Windows WPD / MTP  →  Garmin 手表存储
 ```
 
-- 运行时：.NET Framework 4.7.2，C# 5，**x86**。原因：Garmin 安装目录里的 Microsoft WPD interop 程序集是 32 位（x64 进程加载会 `BadImageFormatException`，已实测）。
+- 运行时：.NET Framework 4.7.2，C# 5，**x86**（沿用已验证位数，改位数需真机复验；历史约束来自 32 位 interop 程序集，现已不适用）。
 - 编译器：系统自带 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`（C# 5），不使用 .NET SDK / NuGet 运行时依赖。
-- WPD 互操作：构建时从本机 Garmin Express 安装目录复制 `Interop.PortableDeviceApiLib.dll`、`Interop.PortableDeviceTypesLib.dll` 到 `lib/`（git 忽略）。这两个是微软类型库生成的互操作程序集，不是 Garmin 业务代码。
+- WPD 互操作（2026-12-14 变更）：原先把 Garmin Express 安装目录里的 `Interop.PortableDeviceApiLib.dll` / `Interop.PortableDeviceTypesLib.dll` 复制到 `lib/`。这两个是微软类型库经 tlbimp 生成的互操作程序集（不是 Garmin 业务代码），却让构建机必须装有 Express。现改为**源码内联**：`src/Core/Wpd/Interop/*.cs` 保存同一批接口/Coclass 声明，命名空间 `GarminMusicManager.Core.Wpd.Interop.{Api,Types}`；`lib/` 与发布包不再含任何 Garmin 文件。再生步骤与修改约束见 `tools/README-interop.md`。
+- 运行期驱动：手表在 Windows 上绑定系统自带的 `wpdmtp.inf` + `WUDFWpdMtp`（WPD 类），**不由 Express 提供**（注册表实测：`Enum\USB\VID_091E&PID_50DB` → `Service=WUDFWpdMtp`）。Express 只剩「运行时独占设备」这一条共存规则，由 `Preflight.RefuseIfExpressRunning` 处理。
+- `TagLibSharp.dll` 改由 NuGet `TagLibSharp 2.2.0` 的 `lib/net45` 构建提供（与原先从 Express 复制的那份 SHA-256 一致），随仓库分发并附 LGPL-2.1 声明：`THIRD-PARTY-NOTICES.txt`。
 - 数组型 COM 方法（`GetDevices`、`IEnumPortableDeviceObjectIDs.Next`）用自定义 raw 接口 + `IntPtr` 编组；其余用 interop 接口。
 - JSON：`System.Web.Extensions` 的 `JavaScriptSerializer`；无 Newtonsoft 依赖。
 - GUI：WinForms，纯代码构建，不用设计器。

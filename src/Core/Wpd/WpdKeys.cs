@@ -1,5 +1,5 @@
 using System;
-using Api = PortableDeviceApiLib;
+using Api = GarminMusicManager.Core.Wpd.Interop.Api;
 
 namespace GarminMusicManager.Core.Wpd
 {

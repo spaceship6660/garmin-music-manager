@@ -2,6 +2,9 @@ bin/
 obj/
 dist/
 lib/*.dll
+# TagLib# is vendored on purpose (LGPL-2.1, see THIRD-PARTY-NOTICES.txt):
+# the build must not depend on files copied out of a Garmin Express install.
+!lib/TagLibSharp.dll
 backups/
 logs/
 reports/

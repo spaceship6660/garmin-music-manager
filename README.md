@@ -1,6 +1,6 @@
 # Garmin Music Manager
 
-独立的 Garmin MTP 手表音乐管理器，不依赖 Garmin Express 的私有接口，直接通过标准 WPD/MTP 读写手表 `Music` 目录。当前已验证 Forerunner 965（2026-11-26）。
+独立的 Garmin MTP 手表音乐管理器，既不依赖 Garmin Express 的私有接口，也不需要安装 Garmin Express（构建与运行都不需要）：直接通过 Windows 自带的 WPD/MTP 读写手表 `Music` 目录。当前已验证 Forerunner 965（2026-11-26）。
 
 正常生产流程 UI 直接处于写入模式：扫描后自动检查/申请设备写许可，歌单详情里可直接删除。只读仅保留为开发调试开关（环境变量 `GMM_READONLY=1`）。写入仍经过 Express 检查、重新扫描、歌单备份和二次确认。
 
@@ -35,22 +35,24 @@ v2 起，双击 exe 默认打开「本地音乐库」：管理电脑上的音乐
 
 - Windows 10/11。
 - .NET Framework 4.7.2（系统自带 `csc.exe`，不需要 .NET SDK）。
-- **x86** 进程：Garmin 安装目录中的 WPD interop 程序集是 32 位。
-- 需要 Garmin Express 提供 `Interop.PortableDeviceApiLib.dll` / `Interop.PortableDeviceTypesLib.dll` / `TagLibSharp.dll`（构建时复制，git 忽略）。若不在默认安装位置，设置：
-
-```bat
-set GARMIN_EXPRESS_DIR=D:\apps\Garmin\Express
-build.cmd
-```
-
-构建与测试：
+- **x86** 进程：沿用已验证的位数（改位数需重新做真机读写验证）。
+- **不需要安装 Garmin Express**：WPD interop 是从系统类型库转写的源码（`src\Core\Wpd\Interop\`），
+  `TagLibSharp.dll` 已随仓库分发（NuGet `TagLibSharp 2.2.0`，LGPL-2.1，见 `THIRD-PARTY-NOTICES.txt`）。
+  构建机只需 .NET Framework 自带的编译器。
 
 ```bat
 build.cmd
 build.cmd test
+build.cmd pack
 ```
 
 产物：`bin\GarminMusicManager.exe`。UI 为 `winexe`；带 CLI 参数时自动附加到父控制台。
+
+`build.cmd pack` 在编译后调用 `tools\pack.ps1`（只用系统自带 PowerShell，不引入外部构建工具），把 exe + `TagLibSharp.dll` + `THIRD-PARTY-NOTICES.txt` + 启动脚本组装进 `dist\GarminMusicManager-<yyyy-MM-dd>.zip`。压缩包不带源码、`tests.exe` 和 `tools\dump-entries` 下的调试工具。压缩走 `Compress-Archive` 而不是 `tar -a`：后者写中文文件名时不带 UTF-8 标记，资源管理器解压会乱码。
+
+说明：手表在 Windows 上走的是系统自带的 WPD/MTP 组件（`wpdmtp.inf`、`WUDFWpdMtp`），
+Garmin Express 既不提供驱动、也不是运行期依赖；它的角色只剩「运行时会独占设备」这一条，
+所以写操作前仍会要求关闭它。interop 源码的来历与再生步骤见 `tools\README-interop.md`。
 
 ## 运行 UI
 

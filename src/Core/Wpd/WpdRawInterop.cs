@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using Api = PortableDeviceApiLib;
+using Api = GarminMusicManager.Core.Wpd.Interop.Api;
 
 namespace GarminMusicManager.Core.Wpd
 {

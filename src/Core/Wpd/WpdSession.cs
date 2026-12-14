@@ -4,8 +4,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
-using Api = PortableDeviceApiLib;
-using Types = PortableDeviceTypesLib;
+using Api = GarminMusicManager.Core.Wpd.Interop.Api;
+using Types = GarminMusicManager.Core.Wpd.Interop.Types;
 
 namespace GarminMusicManager.Core.Wpd
 {
